@@ -1,19 +1,24 @@
-<!-- Termux Ultra notification small icon (monochrome), matches ic_foreground_mono.xml -->
-<!-- Glyph doubled: fills ~56% of viewport instead of ~28%, so it doesn't look tiny at notification-bar size. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:pathData="M14.92,26.78 L43.54,55.44 L13.82,83.8"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="18"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"/>
-    <path
-        android:pathData="M60.54,81.42 L94.4,81.42"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="18"
-        android:strokeLineCap="round"/>
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!--
+        Updated notification icon compliant with system icons guidelines
+        https://material.io/design/iconography/system-icons.html
+    -->
+
+    <group>
+        <clip-path
+            android:pathData="M0,0h24v24h-24z"/>
+
+        <path
+            android:pathData="M5,4H2L8,12L2,20H5L11,12L5,4Z"
+            android:fillColor="#ffffff"/>
+
+        <path
+            android:pathData="M13,18H22V20H13V18Z"
+            android:fillColor="#ffffff"/>
+
+    </group>
 </vector>
