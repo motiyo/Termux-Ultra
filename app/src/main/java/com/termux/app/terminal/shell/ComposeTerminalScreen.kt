@@ -68,6 +68,7 @@ fun ComposeTerminalScreen(
     extraKeysModifierReader: () -> ExtraKeysModifierSnapshot
 ) {
     var terminalView by remember { mutableStateOf<LibTerminalView?>(null) }
+    var selectionMagnifier by remember { mutableStateOf<TerminalSelectionMagnifier?>(null) }
     var lastSessionId by remember { mutableStateOf<Int?>(null) }
 
     // sixel 预览（Issue #401）：扫描器在 PTY 读线程上解码投递，这里只消费。
@@ -104,6 +105,8 @@ fun ComposeTerminalScreen(
                     )
                     terminalView = tv
                     terminalViewRef.value = tv
+                    selectionMagnifier?.dispose()
+                    selectionMagnifier = TerminalSelectionMagnifier.attach(tv)
                 }
             },
             update = { container ->
@@ -150,6 +153,8 @@ fun ComposeTerminalScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            selectionMagnifier?.dispose()
+            selectionMagnifier = null
             terminalView?.dispose()
             terminalView = null
             terminalViewRef.value = null
