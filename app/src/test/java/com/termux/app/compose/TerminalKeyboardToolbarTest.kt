@@ -16,8 +16,17 @@ import org.junit.Test
 class TerminalKeyboardToolbarTest {
 
     @Test
+    fun testOfficialDefaultLayout_7Columns_fitsEvenly() {
+        // 官方默认两行 7 键：360dp 手机每键 360 / 7 ≈ 51.43dp
+        val result = TerminalKeyboardLayoutCalculator.calculate(360.dp, 7)
+        assertFalse("Official 7-key layout must not scroll on a 360dp screen", result.needsScroll)
+        assertEquals(360.dp / 7, result.keyWidth)
+        assertEquals(360.dp, result.contentWidth)
+    }
+
+    @Test
     fun testStandardPhoneWidth_12Columns_needsScroll() {
-        // 360dp 手机默认 12 列按键：
+        // 360dp 手机自定义 12 列按键：
         // available = 360dp（无左右内边距）
         // gap = 0
         // fitWidth = 360 / 12 = 30dp >= 28dp

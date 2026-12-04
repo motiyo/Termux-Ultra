@@ -65,13 +65,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.Dialog
 import com.termux.R
 import com.termux.app.terminal.shell.ComposeSessionManager
 import com.termux.app.terminal.shell.ComposeTerminalSettings
 import com.termux.app.settings.properties.TermuxAppSharedProperties
 import com.termux.shared.termux.extrakeys.ExtraKeyButton
+import com.termux.shared.termux.settings.properties.TermuxPropertyConstants
+import com.termux.shared.termux.settings.properties.TermuxSharedProperties
 import com.termux.app.terminal.shell.ComposeTerminalScreen
 import com.awkoo.libterminal.engine.TerminalSession as LibTerminalSession
 import com.awkoo.libterminal.view.ExtraKeysModifierSnapshot
@@ -496,7 +497,9 @@ fun TerminalDetailScreenCompose(
                             onSendNamedKey = { keyCode, ctrl, alt ->
                                 terminalViewRef.value?.sendKeyEvent(keyCode, ctrl, alt)
                             },
-                            onToggleKeyboard = { toggleKeyboardRespectingSettings() }
+                            onToggleKeyboard = { toggleKeyboardRespectingSettings() },
+                            onOpenSessionList = { showSessionList = true },
+                            onToggleAutoScroll = { terminalViewRef.value?.toggleAutoScrollDisabled() }
                         )
                     }
                 }
@@ -771,40 +774,35 @@ fun TerminalDetailScreenCompose(
                     )
                 }
 
-                Popup(
-                    alignment = Alignment.TopEnd,
-                    onDismissRequest = { showContextMenu = false },
-                    properties = PopupProperties(focusable = true),
-                ) {
-                    Box(modifier = Modifier.padding(12.dp)) {
-                        Column(
-                            modifier = Modifier
-                                .widthIn(min = 200.dp, max = 280.dp)
-                                .heightIn(max = maxMenuHeight)
-                                .shadow(8.dp, RoundedCornerShape(8.dp))
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(menuBackground)
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 8.dp)
-                        ) {
-                            menuItems.forEach { item ->
-                                Text(
-                                    text = item.label,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    color = if (item.enabled) menuTextColor
-                                    else menuTextColor.copy(alpha = 0.38f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = item.enabled) {
-                                            showContextMenu = false
-                                            item.onClick()
-                                        }
-                                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                                )
-                            }
+                // 官方 Termux 观感：菜单居中弹出，Dialog 自带背景变暗，点击遮罩/返回键关闭。
+                Dialog(onDismissRequest = { showContextMenu = false }) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 200.dp, max = 280.dp)
+                            .heightIn(max = maxMenuHeight)
+                            .shadow(8.dp, RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(menuBackground)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp)
+                    ) {
+                        menuItems.forEach { item ->
+                            Text(
+                                text = item.label,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = if (item.enabled) menuTextColor
+                                else menuTextColor.copy(alpha = 0.38f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = item.enabled) {
+                                        showContextMenu = false
+                                        item.onClick()
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                            )
                         }
                     }
                 }
@@ -953,18 +951,18 @@ internal object TerminalKeyboardLayoutCalculator {
 }
 
 /**
- * 小键盘按键标签的字号策略：优先 11.sp，放不下就自动缩小字号，而不是截断成省略号。
+ * 小键盘按键标签的字号策略：优先 14.sp，放不下就自动缩小字号，而不是截断成省略号。
  *
  * 按键宽高都是固定值（宽由 [BoxWithConstraints] 等分，高 37.5dp），大字号或 CJK 标签
- * （自定义 extra-keys 布局里很常见）会超出按钮边界。11.sp 是原来的固定字号，作为上限
- * 保证正常标签的渲染与改动前完全一致；下限 6.sp 防止极小键宽下字号塌到不可读。
+ * （自定义 extra-keys 布局里很常见）会超出按钮边界。14.sp 对齐官方 Termux 的
+ * MaterialButton 默认字号，作为上限；下限 6.sp 防止极小键宽下字号塌到不可读。
  *
- * 键高固定 37.5dp，正常字号（≤11.sp）行高远小于键高，实际只有水平方向会触顶收缩；
+ * 键高固定 37.5dp，正常字号（≤14.sp）行高远小于键高，实际只有水平方向会触顶收缩；
  * 极端情况下（系统字体缩放很大）才会连带垂直收缩，同样是"保证显示完整"的预期行为。
  */
 private val KeyboardLabelAutoSize = TextAutoSize.StepBased(
     minFontSize = 6.sp,
-    maxFontSize = 11.sp,
+    maxFontSize = 14.sp,
     stepSize = 0.5.sp
 )
 
@@ -1041,15 +1039,32 @@ private fun TerminalKeyboardToolbar(
     surfaceBg: Color,
     modifiers: ExtraKeysModifierState,
     onSendNamedKey: (keyCode: Int, ctrl: Boolean, alt: Boolean) -> Unit = { _, _, _ -> },
-    onToggleKeyboard: () -> Unit = {}
+    onToggleKeyboard: () -> Unit = {},
+    onOpenSessionList: () -> Unit = {},
+    onToggleAutoScroll: () -> Unit = {}
 ) {
     // rows 被 remember(useCustom) 缓存，里面的闭包会一直持有首次组合时的回调。
     // 会话切换是原地替换（useCustom 不变），不取最新值就会把按键发给旧会话。
     val currentSendKey by rememberUpdatedState(onSendKey)
     val currentSendNamedKey by rememberUpdatedState(onSendNamedKey)
     val currentToggleKeyboard by rememberUpdatedState(onToggleKeyboard)
+    val currentOpenSessionList by rememberUpdatedState(onOpenSessionList)
+    val currentToggleAutoScroll by rememberUpdatedState(onToggleAutoScroll)
 
     val context = LocalContext.current
+
+    // 官方 termux.properties 的 terminal-toolbar-height（默认 1.0），整条栏按比例缩放。
+    val toolbarHeightScale = remember {
+        try {
+            (TermuxSharedProperties.getTermuxInternalPropertyValue(
+                context,
+                TermuxPropertyConstants.KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR
+            ) as? Float) ?: 1f
+        } catch (e: Exception) {
+            1f
+        }
+    }
+    val keyHeight = TerminalKeyboardLayoutCalculator.KEY_HEIGHT * toolbarHeightScale
 
     // 点按修饰键 = 粘滞：仅作用于下一个按键，发送后自动复位；
     // 长按修饰键 = 锁定：持续生效，直到再次长按解除。
@@ -1140,49 +1155,27 @@ private fun TerminalKeyboardToolbar(
         repeats = keyName in REPETITIVE_KEY_NAMES
     ) { sendKeyName(keyName) }
 
-    // 内置默认布局。第二行刻意是 ↑ 在 } 位、} 在 HOME 位、HOME 在 ↑ 位，
-    // 看着像错位，但是用户指定的顺序，不要顺手「修正」。
+    // 内置默认布局 = 官方 Termux 经典两行布局：
+    //   ESC  /  ―  HOME  ↑  END  PGUP
+    //   ↹   CTRL ALT  ←  ↓  →  PGDN
+    // 官方把 "-" 显示为长横线 "―"（U+2015），实际发送的仍是 "-"。
     fun buildDefaultLayout(): List<List<ToolbarKey>> = listOf(
         listOf(
-            ToolbarKey.Simple("ESC") { send(byteArrayOf(0x1B)) },
-            ToolbarKey.Simple("<") { sendChar('<') },
-            ToolbarKey.Simple(">") { sendChar('>') },
-            ToolbarKey.Simple("\\") { sendChar('\\') },
-            ToolbarKey.Simple("=") { sendChar('=') },
-            ToolbarKey.Simple("^") { sendChar('^') },
-            ToolbarKey.Simple("$") { sendChar('$') },
-            ToolbarKey.Simple("(") { sendChar('(') },
-            ToolbarKey.Simple(")") { sendChar(')') },
-            ToolbarKey.Simple("[") { sendChar('[') },
-            ToolbarKey.Simple("]") { sendChar(']') },
-            namedKey("⌫", "BKSP")
-        ),
-        listOf(
-            ToolbarKey.Simple("⇥") { send(byteArrayOf(0x09)) },
-            ToolbarKey.Simple("&") { sendChar('&') },
-            ToolbarKey.Simple(";") { sendChar(';') },
+            namedKey("ESC", "ESC"),
             ToolbarKey.Simple("/") { sendChar('/') },
-            ToolbarKey.Simple("~") { sendChar('~') },
-            ToolbarKey.Simple("%") { sendChar('%') },
-            ToolbarKey.Simple("*") { sendChar('*') },
-            ToolbarKey.Simple("{") { sendChar('{') },
-            namedKey("↑", "UP"),
-            ToolbarKey.Simple("}") { sendChar('}') },
+            ToolbarKey.Simple("―") { sendChar('-') },
             namedKey("HOME", "HOME"),
-            namedKey("END", "END")
+            namedKey("↑", "UP"),
+            namedKey("END", "END"),
+            namedKey("PGUP", "PGUP")
         ),
         listOf(
+            namedKey("↹", "TAB"),
             ctrlKey(),
-            fnKey(),
             altKey(),
-            ToolbarKey.Simple("|") { sendChar('|') },
-            ToolbarKey.Simple("-") { sendChar('-') },
-            ToolbarKey.Simple("+") { sendChar('+') },
-            ToolbarKey.Simple("\"") { sendChar('"') },
             namedKey("←", "LEFT"),
             namedKey("↓", "DOWN"),
             namedKey("→", "RIGHT"),
-            namedKey("PGUP", "PGUP"),
             namedKey("PGDN", "PGDN")
         )
     )
@@ -1206,10 +1199,12 @@ private fun TerminalKeyboardToolbar(
                 "CTRL" -> ctrlKey()
                 "ALT" -> altKey()
                 "FN" -> fnKey()
-                // DRAWER/SCROLL/SHIFT 是 Termux 自身界面的动作（抽屉、滚动模式、切换
-                // extra-keys 显示行），Compose 工具栏没有对应物：保留按键位还原配置出的
-                // 布局形状，但不发送任何字节——否则会把这些名字当字面量打进终端。
-                "DRAWER", "SCROLL", "SHIFT" -> ToolbarKey.Simple(display) { }
+                // DRAWER/SCROLL 在官方 Termux 里分别是左抽屉和滚动模式；本应用没有左抽屉，
+                // DRAWER 改开会话列表，SCROLL 切换自动滚动暂停/恢复。SHIFT 只切换 extra-keys
+                // 显示行，Compose 工具栏没有对应物，保留键位但不发送字节。
+                "DRAWER" -> ToolbarKey.Simple(display) { currentOpenSessionList() }
+                "SCROLL" -> ToolbarKey.Simple(display) { currentToggleAutoScroll() }
+                "SHIFT" -> ToolbarKey.Simple(display) { }
                 "KEYBOARD" -> ToolbarKey.Simple(display) { currentToggleKeyboard() }
                 "PASTE" -> ToolbarKey.Simple(display) { sendClipboard() }
                 else -> ToolbarKey.Simple(display, repeats = key in REPETITIVE_KEY_NAMES) { sendKeyName(key) }
@@ -1282,6 +1277,7 @@ private fun TerminalKeyboardToolbar(
                                     onClick = key.onSend,
                                     repeats = key.repeats,
                                     keyWidth = keyWidth,
+                                    keyHeight = keyHeight,
                                     effectiveContentColor = effectiveContentColor
                                 )
                                 is ToolbarKey.ModifierKey -> SpecialKeyButton(
@@ -1291,6 +1287,7 @@ private fun TerminalKeyboardToolbar(
                                     onTap = key.onTap,
                                     onLongPress = key.onLongPress,
                                     keyWidth = keyWidth,
+                                    keyHeight = keyHeight,
                                     effectiveContentColor = effectiveContentColor
                                 )
                             }
@@ -1308,6 +1305,7 @@ private fun KeyButton(
     onClick: () -> Unit,
     repeats: Boolean,
     keyWidth: Dp,
+    keyHeight: Dp,
     effectiveContentColor: Color
 ) {
     // repeats 的键长按连发（对齐原版 PRIMARY_REPETITIVE_KEYS 的方向键/退格/翻页）。
@@ -1322,7 +1320,7 @@ private fun KeyButton(
 
     Box(
         modifier = Modifier
-            .size(width = keyWidth, height = TerminalKeyboardLayoutCalculator.KEY_HEIGHT)
+            .size(width = keyWidth, height = keyHeight)
             .background(background)
             .pointerInput(repeats) {
                 // coroutineScope 让连发循环与抬手检测共享同一个作用域：
@@ -1381,6 +1379,7 @@ private fun SpecialKeyButton(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     keyWidth: Dp,
+    keyHeight: Dp,
     effectiveContentColor: Color = Color.White
 ) {
     // 三态：未激活 / 粘滞（半透明灰）/ 锁定（实心灰）。激活时文字用官方红色。
@@ -1392,7 +1391,7 @@ private fun SpecialKeyButton(
     }
     Box(
         modifier = Modifier
-            .size(width = keyWidth, height = TerminalKeyboardLayoutCalculator.KEY_HEIGHT)
+            .size(width = keyWidth, height = keyHeight)
             .background(background)
             .combinedClickable(onClick = onTap, onLongClick = onLongPress),
         contentAlignment = Alignment.Center
@@ -1400,7 +1399,7 @@ private fun SpecialKeyButton(
         Text(
             text = label,
             autoSize = KeyboardLabelAutoSize,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             color = if (active) Color(0xFFEF5350) else effectiveContentColor,
             maxLines = 1,
             softWrap = false,
