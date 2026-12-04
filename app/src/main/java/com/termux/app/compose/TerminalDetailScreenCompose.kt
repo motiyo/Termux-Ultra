@@ -776,33 +776,36 @@ fun TerminalDetailScreenCompose(
 
                 // 官方 Termux 观感：菜单居中弹出，Dialog 自带背景变暗，点击遮罩/返回键关闭。
                 Dialog(onDismissRequest = { showContextMenu = false }) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(min = 200.dp, max = 280.dp)
-                            .heightIn(max = maxMenuHeight)
-                            .shadow(8.dp, RoundedCornerShape(8.dp))
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(menuBackground)
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp)
-                    ) {
-                        menuItems.forEach { item ->
-                            Text(
-                                text = item.label,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = if (item.enabled) menuTextColor
-                                else menuTextColor.copy(alpha = 0.38f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = item.enabled) {
-                                        showContextMenu = false
-                                        item.onClick()
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 14.dp)
-                            )
+                    // 12dp 外留白给卡片阴影，避免被 Dialog 窗口边界裁掉。
+                    Box(modifier = Modifier.padding(12.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(min = 200.dp, max = 280.dp)
+                                .heightIn(max = maxMenuHeight)
+                                .shadow(8.dp, RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(menuBackground)
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp)
+                        ) {
+                            menuItems.forEach { item ->
+                                Text(
+                                    text = item.label,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = if (item.enabled) menuTextColor
+                                    else menuTextColor.copy(alpha = 0.38f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = item.enabled) {
+                                            showContextMenu = false
+                                            item.onClick()
+                                        }
+                                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                                )
+                            }
                         }
                     }
                 }
