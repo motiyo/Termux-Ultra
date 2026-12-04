@@ -13,7 +13,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1335,14 +1334,11 @@ private fun KeyButton(
     // 抬手时读它不跨快照，永不与连发协程产生竞态。
     val currentOnClick by rememberUpdatedState(onClick)
     val performHaptic = rememberKeyHaptic()
-    var pressed by remember { mutableStateOf(false) }
-    // 官方 Termux：按键与整条栏同底色，只有按下时整格变灰。
-    val background = if (pressed) Color(0xFF9E9E9E) else Color.Transparent
 
     Box(
         modifier = Modifier
             .size(width = keyWidth, height = keyHeight)
-            .background(background)
+            // 按下不显示灰色背景：按键与整条栏同底色，只保留触感反馈。
             .pointerInput(repeats) {
                 // coroutineScope 让连发循环与抬手检测共享同一个作用域：
                 // 抬手时 cancel 即刻停，指针输入被整体取消时循环随作用域一起结束，
@@ -1351,27 +1347,22 @@ private fun KeyButton(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
-                        pressed = true
                         var didRepeat = false
-                        try {
-                            if (repeats) {
-                                val repeatJob = launch {
-                                    delay(REPEAT_START_DELAY)
-                                    didRepeat = true
-                                    while (true) {
-                                        currentOnClick()
-                                        delay(REPEAT_INTERVAL)
-                                    }
+                        if (repeats) {
+                            val repeatJob = launch {
+                                delay(REPEAT_START_DELAY)
+                                didRepeat = true
+                                while (true) {
+                                    currentOnClick()
+                                    delay(REPEAT_INTERVAL)
                                 }
-                                // 抬手或手指划出按钮范围都会返回；cancel 保证连发不会残留。
-                                // 放在 finally 里，指针被取消（父手势被打断）时同样收尾。
-                                waitForUpOrCancellation()
-                                repeatJob.cancel()
-                            } else {
-                                waitForUpOrCancellation()
                             }
-                        } finally {
-                            pressed = false
+                            // 抬手或手指划出按钮范围都会返回；cancel 保证连发不会残留。
+                            // 指针输入被整体取消时，repeatJob 作为子协程随作用域一起结束。
+                            waitForUpOrCancellation()
+                            repeatJob.cancel()
+                        } else {
+                            waitForUpOrCancellation()
                         }
                         // 连发已经发过就不再补这一次点击，否则长按结束会多出一个字符。
                         // 官方只在 click 回调里触发 KEYBOARD_TAP，长按连发不震。
@@ -1407,16 +1398,13 @@ private fun SpecialKeyButton(
     keyHeight: Dp,
     effectiveContentColor: Color = Color.White
 ) {
-    // 官方 ExtraKeysView：按下时整格灰底；粘滞/锁定只把文字变红，不保留背景。
+    // 官方 ExtraKeysView：粘滞/锁定只把文字变红；按下不显示灰色背景，只保留触感反馈。
     val active = sticky || locked
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val background = if (pressed) Color(0xFF9E9E9E) else Color.Transparent
     val performHaptic = rememberKeyHaptic()
     Box(
         modifier = Modifier
             .size(width = keyWidth, height = keyHeight)
-            .background(background)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
