@@ -3,8 +3,6 @@ package com.termux.app.compose
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -32,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.horizontalScroll
@@ -39,24 +39,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -71,8 +53,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +65,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.termux.R
 import com.termux.app.terminal.shell.ComposeSessionManager
 import com.termux.app.terminal.shell.ComposeTerminalSettings
@@ -95,14 +81,12 @@ import com.awkoo.libterminal.view.TerminalView as LibTerminalView
 import com.termux.app.terminal.shell.pid
 import com.termux.app.terminal.shell.sessionExited
 import com.termux.shared.view.KeyboardUtils
-import com.termux.shared.termux.TermuxConstants
 import com.termux.app.vortex.VorteXSandbox
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHost
@@ -164,7 +148,6 @@ fun TerminalDetailScreenCompose(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameValue by remember { mutableStateOf("") }
     var showSessionList by remember { mutableStateOf(false) }
-    var showQuickCommandSheet by remember { mutableStateOf(false) }
 
     val terminalViewRef = remember { mutableStateOf<LibTerminalView?>(null) }
 
@@ -357,50 +340,10 @@ fun TerminalDetailScreenCompose(
         showContextMenu = false
     }
 
-    fun openSettings() {
-        // 直接跳转主页设置页（MainActivity 设置 tab）
-        try {
-            val intent = Intent(
-                context,
-                com.termux.app.MainActivity::class.java
-            ).apply {
-                putExtra(com.termux.app.MainActivity.EXTRA_OPEN_SETTINGS_TAB, true)
-            }
-            context.startActivity(intent)
-        } catch (_: Exception) {}
-        showContextMenu = false
-    }
-
-    fun requestPermissions() {
-        try {
-            context.startActivity(Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + context.packageName)
-            ))
-        } catch (_: Exception) {}
-        showContextMenu = false
-    }
-
     /** 打开终端样式页（官方 Termux 的 Styling 入口）。 */
     fun openStyling() {
         try {
             context.startActivity(Intent(context, com.termux.app.activities.TermuxStylingActivity::class.java))
-        } catch (_: Exception) {}
-        showContextMenu = false
-    }
-
-    /** 打开官方帮助（Termux Wiki）。 */
-    fun openHelp() {
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TermuxConstants.TERMUX_WIKI_URL)))
-        } catch (_: Exception) {}
-        showContextMenu = false
-    }
-
-    /** 报告问题：跳转本仓库 Issues。 */
-    fun reportIssue() {
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/motiyo/Termux-Ultra/issues")))
         } catch (_: Exception) {}
         showContextMenu = false
     }
@@ -738,264 +681,133 @@ fun TerminalDetailScreenCompose(
 
 
             if (showContextMenu) {
-                OverlayDialog(
-                    show = showContextMenu,
+                // 官方 Termux 风格的溢出菜单：纯文字小浮层，无图标、无分组线、无标题。
+                val menuBackground = if (isSystemDarkTheme) Color(0xFF2B2B2B) else Color(0xFFFFFFFF)
+                val menuTextColor = if (isSystemDarkTheme) Color(0xFFE6E6E6) else Color(0xFF1F1F1F)
+                val maxMenuHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
+                val menuItems = buildList {
+                    add(
+                        TerminalOverflowMenuItem(context.getString(R.string.session_list)) {
+                            showContextMenu = false
+                            showSessionList = true
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(context.getString(R.string.new_session)) {
+                            showContextMenu = false
+                            addNewSession()
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(context.getString(R.string.new_failsafe_session)) {
+                            showContextMenu = false
+                            addNewSession(isFailSafe = true)
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(
+                            label = context.getString(R.string.rename_session),
+                            // 沙箱会话禁止重命名：清理逻辑以标题「沙箱会话」为锚点
+                            enabled = currentSessionName != context.getString(R.string.vortex_sandbox_session_title),
+                        ) {
+                            showContextMenu = false
+                            renameValue = currentSessionName
+                            showRenameDialog = true
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(
+                            label = context.getString(R.string.terminal_menu_close_session),
+                            enabled = !currentSessionIsDead,
+                        ) {
+                            showContextMenu = false
+                            closeCurrentSession()
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(context.getString(R.string.reset_terminal)) {
+                            resetSession()
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(
+                            label = if (currentSession.isRunning.value) {
+                                context.getString(R.string.kill_process_pid, currentSession.pid)
+                            } else {
+                                context.getString(R.string.process_not_running)
+                            },
+                            enabled = currentSession.isRunning.value,
+                        ) {
+                            killSessionProcess()
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(
+                            label = if (isKeepScreenOn) {
+                                context.getString(R.string.disable_keep_screen_on)
+                            } else {
+                                context.getString(R.string.keep_screen_on)
+                            },
+                        ) {
+                            toggleKeepScreenOn()
+                        }
+                    )
+                    add(
+                        TerminalOverflowMenuItem(context.getString(R.string.share_session_dump)) {
+                            shareTranscript()
+                        }
+                    )
+                    if (moreSelectedText.isNotEmpty()) {
+                        add(
+                            TerminalOverflowMenuItem(context.getString(R.string.action_share_selected_text)) {
+                                shareSelectedText()
+                            }
+                        )
+                    }
+                    add(
+                        TerminalOverflowMenuItem(context.getString(R.string.style_settings_description)) {
+                            openStyling()
+                        }
+                    )
+                }
+
+                Popup(
+                    alignment = Alignment.TopEnd,
                     onDismissRequest = { showContextMenu = false },
-                    title = currentSessionName.ifEmpty { context.getString(R.string.terminal) },
-                    content = {
+                    properties = PopupProperties(focusable = true),
+                ) {
+                    Box(modifier = Modifier.padding(12.dp)) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(scrollState)
-                                .padding(vertical = 4.dp)
+                                .widthIn(min = 200.dp, max = 280.dp)
+                                .heightIn(max = maxMenuHeight)
+                                .shadow(8.dp, RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(menuBackground)
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp)
                         ) {
-                            // ---- 会话 ----
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.terminal_menu_back_to_main),
-                                onClick = { showContextMenu = false; onBack() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_terminal),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.session_list),
-                                onClick = { showContextMenu = false; showSessionList = true }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.new_session),
-                                onClick = { showContextMenu = false; addNewSession() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.new_failsafe_session),
-                                onClick = { showContextMenu = false; addNewSession(isFailSafe = true) }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.rename_session),
-                                // 沙箱会话禁止重命名：清理逻辑以标题「沙箱会话」为锚点
-                                enabled = currentSessionName != context.getString(R.string.vortex_sandbox_session_title),
-                                onClick = {
-                                    showContextMenu = false
-                                    renameValue = currentSessionName
-                                    showRenameDialog = true
-                                }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = if (currentSessionIsDead) MiuixTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                                        else MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.terminal_menu_close_session),
-                                enabled = !currentSessionIsDead,
-                                onClick = { showContextMenu = false; closeCurrentSession() }
-                            )
-
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                            // ---- 终端 ----
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.reset_terminal),
-                                onClick = { resetSession() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = if (currentSession.isRunning.value) Color(0xFFFF5252)
-                                        else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                                    )
-                                },
-                                text = if (currentSession.isRunning.value) context.getString(R.string.kill_process_pid, currentSession.pid) else context.getString(R.string.process_not_running),
-                                enabled = currentSession.isRunning.value,
-                                onClick = { killSessionProcess() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ExpandLess,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.toggle_soft_keyboard),
-                                onClick = { showContextMenu = false; toggleKeyboardRespectingSettings() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Bolt,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.terminal_menu_quick_commands),
-                                onClick = { showContextMenu = false; showQuickCommandSheet = true }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = if (isKeepScreenOn) Icons.Rounded.KeyboardArrowUp
-                                        else Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = if (isKeepScreenOn) context.getString(R.string.disable_keep_screen_on) else context.getString(R.string.keep_screen_on),
-                                trailing = if (isKeepScreenOn) "✓" else "",
-                                onClick = { toggleKeepScreenOn() }
-                            )
-
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                            // ---- 文本 ----
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Info,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.share_session_dump),
-                                onClick = { shareTranscript() }
-                            )
-                            // 仅当长按确实选中了文本时才显示；文本由浮动工具栏「更多」回调带过来。
-                            if (moreSelectedText.isNotEmpty()) {
-                                ContextMenuItem(
-                                    icon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Share,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                            tint = MiuixTheme.colorScheme.onSurface
-                                        )
-                                    },
-                                    text = context.getString(R.string.action_share_selected_text),
-                                    onClick = { shareSelectedText() }
+                            menuItems.forEach { item ->
+                                Text(
+                                    text = item.label,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = if (item.enabled) menuTextColor
+                                    else menuTextColor.copy(alpha = 0.38f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = item.enabled) {
+                                            showContextMenu = false
+                                            item.onClick()
+                                        }
+                                        .padding(horizontal = 20.dp, vertical = 14.dp)
                                 )
                             }
-
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                            // ---- 应用 ----
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Palette,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.style_settings_description),
-                                onClick = { openStyling() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.app_settings_entry),
-                                onClick = { openSettings() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Warning,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.system_permissions),
-                                onClick = { requestPermissions() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.HelpOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.action_open_help),
-                                onClick = { openHelp() }
-                            )
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.BugReport,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = context.getString(R.string.action_report_issue),
-                                onClick = { reportIssue() }
-                            )
                         }
                     }
-                )
+                }
             }
 
             if (showRenameDialog) {
@@ -1041,56 +853,15 @@ fun TerminalDetailScreenCompose(
                 enabled = currentSessionName == context.getString(R.string.vortex_sandbox_session_title),
                 snackbarHostState = snackbarHostState,
             )
-
-            // 快捷指令 BottomSheet：由长按菜单「快捷命令」触发
-            QuickCommandSheet(
-                show = showQuickCommandSheet,
-                onDismiss = { showQuickCommandSheet = false },
-                onExecuteCommand = { cmd ->
-                    executeQuickCommand(context, cmd)
-                }
-            )
         }
     }
 }
 
-@Composable
-private fun ContextMenuItem(
-    icon: @Composable () -> Unit,
-    text: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    trailing: String = ""
-) {
-    val alpha = if (enabled) 1f else 0.4f
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-            icon()
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = text,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Normal,
-            color = MiuixTheme.colorScheme.onSurface.copy(alpha = alpha),
-            modifier = Modifier.weight(1f)
-        )
-        if (trailing.isNotEmpty()) {
-            Text(
-                text = trailing,
-                fontSize = 14.sp,
-                color = MiuixTheme.colorScheme.primary
-            )
-        }
-    }
-}
+private data class TerminalOverflowMenuItem(
+    val label: String,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit
+)
 
 private sealed class ToolbarKey {
     class Simple(val display: String, val repeats: Boolean = false, val onSend: () -> Unit) : ToolbarKey()

@@ -1010,11 +1010,9 @@
     <string name="notice_board_loading">加载中…</string>
     <string name="notice_board_empty">暂无公告</string>
 
-    <!-- Terminal top bar more menu -->
+    <!-- Terminal more menu -->
     <string name="menu_more">更多</string>
-    <string name="terminal_menu_back_to_main">返回主界面</string>
     <string name="terminal_menu_close_session">关闭当前会话</string>
-    <string name="terminal_menu_quick_commands">快捷命令</string>
     <string name="menu_open_sandbox_session">打开沙箱会话</string>
     <string name="menu_close_all_sessions">关闭所有会话</string>
     <string name="menu_cleanup_uninitialized">清理未初始化会话</string>
@@ -1317,7 +1315,6 @@
     <string name="process_killed">已结束进程</string>
     <string name="sessions_closed">会话已关闭</string>
     <string name="process_not_running">进程未运行</string>
-    <string name="toggle_soft_keyboard">切换软键盘</string>
     <string name="enable_softkeyboard">启用软键盘</string>
     <string name="enable_soft_keyboard_no_hw">使用物理键盘时禁用软键盘</string>
     <string name="soft_keyboard_only_if_no_hardware_desc">在检测到物理键盘时自动禁用软键盘</string>
