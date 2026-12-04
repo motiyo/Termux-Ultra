@@ -72,7 +72,7 @@ val LocalGlassTopBarHosted = staticCompositionLocalOf { false }
  *
  * 按钮在 navigationIcon/actions 槽里是调用方提供的 composable，自绘底板拿不到骨架
  * 收到的 fill/stroke（官方 0.9.5 经 internal header context 下发，公开 API 无通道）；
- * 终端控制台（GlassTerminalBar）折叠态底板须追终端亮暗而非系统主题，靠本通道对齐。
+ * 终端控制台折叠态底板须追终端亮暗而非系统主题，靠本通道对齐。
  * 骨架外取值为 null，按钮回落官方默认（系统主题口径）。
  */
 val LocalGlassTopBarFill = staticCompositionLocalOf<Color?> { null }

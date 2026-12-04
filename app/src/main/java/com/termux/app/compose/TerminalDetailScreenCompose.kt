@@ -6,21 +6,12 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.view.KeyEvent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +30,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -48,23 +40,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowLeft
-import androidx.compose.material.icons.automirrored.filled.ArrowRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,8 +71,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -94,25 +89,21 @@ import com.termux.shared.termux.extrakeys.ExtraKeyButton
 import com.termux.app.terminal.shell.ComposeTerminalScreen
 import com.awkoo.libterminal.engine.TerminalSession as LibTerminalSession
 import com.awkoo.libterminal.view.ExtraKeysModifierSnapshot
+import com.awkoo.libterminal.view.interact.ActionModeCustomizer
+import com.awkoo.libterminal.view.interact.ActionModeItem
 import com.awkoo.libterminal.view.TerminalView as LibTerminalView
 import com.termux.app.terminal.shell.pid
 import com.termux.app.terminal.shell.sessionExited
 import com.termux.shared.view.KeyboardUtils
+import com.termux.shared.termux.TermuxConstants
 import com.termux.app.vortex.VorteXSandbox
-import android.widget.Toast
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.DropdownDefaults
-import top.yukonga.miuix.kmp.basic.DropdownEntry
-import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
-import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -120,9 +111,6 @@ import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.ChevronBackward
-import top.yukonga.miuix.kmp.popup.OverlayDropdownPopup
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -162,8 +150,6 @@ fun TerminalDetailScreenCompose(
     val softKeyboardOnlyIfNoHardware by ComposeTerminalSettings.softKeyboardOnlyIfNoHardware.collectAsState()
     val isKeepScreenOn by ComposeTerminalSettings.keepScreenOn.collectAsState()
     val showToolbar by ComposeTerminalSettings.showToolbar.collectAsState()
-    // 「进一步折叠控制栏」开关：开启后控制台由 TopBar 收缩时塌缩为仅显示标题的极窄横条。
-    val furtherCollapseEnabled by LaunchPrefs.furtherCollapse.collectAsState()
 
     // Styling 磁盘主题优先于内置 color_scheme（与 Java 模式共用 ~/.termux/colors.properties）
     val effectiveColorScheme = stylingColorScheme ?: colorScheme
@@ -171,18 +157,8 @@ fun TerminalDetailScreenCompose(
     // 修饰键状态提升到这里，供工具栏写入、终端视图读取（extraKeysModifierReader）。
     val extraKeysModifiers = remember { ExtraKeysModifierState() }
 
-    // GlassTerminalBar 的收缩/展开命令——栏状态的唯一来源。
-    // 栏自身不监听任何信号，只有这里下命令（false=展开 / true=收缩）时才执行动画，
-    // 命令之间栏持续保持当前状态。展开/收缩的策略（3 秒无操作收起、会话结束强制展开、
-    // 焦点在栏上保持展开、新会话临时展开）全部由本文件的计时与事件逻辑决定。
-    var barCollapsed by remember { mutableStateOf(false) }
-    // 极简模式：进一步收起动作区与（收缩态下的）紧凑标题，由把手图标切换
-    var isTopBarCollapsed by remember { mutableStateOf(false) }
-    var lastInteractionTime by remember { mutableStateOf(System.currentTimeMillis()) }
-    var lastInteractionFromTopBar by remember { mutableStateOf(false) }
-    var sessionKey by remember { mutableIntStateOf(0) }
-    var showNewSessionLabel by remember { mutableStateOf(false) }
-    var sessionLabelTimer by remember { mutableStateOf(0L) }
+    // 长按终端 → 浮动工具栏「更多」捕获的选中文本，供「分享选中的文本」使用。
+    var moreSelectedText by remember { mutableStateOf("") }
 
     var showContextMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -252,7 +228,6 @@ fun TerminalDetailScreenCompose(
     val sessionExited by currentSession.sessionExited.collectAsState()
     val removeRequested by currentSession.isRemove.collectAsState()
     val currentSessionIsDead = currentSession.pid == -1 || sessionExited
-    val sessionExitCode = currentSession.exitStatus
 
     // 沙箱会话自然结束（用户在沙箱里敲 exit）时也要回收影子空间。
     // killSession 覆盖的是「手动关闭」，这条覆盖「进程自己退出」——
@@ -283,108 +258,18 @@ fun TerminalDetailScreenCompose(
         }
     }
 
-    // ===== 颜色逻辑（完全照搬 Java 版 TerminalDetailScreen.kt L239-251）=====
-    // 1. 终端实际渲染背景色 → SmallTopAppBar 图标亮暗、状态栏图标亮暗
+    // ===== 颜色逻辑 =====
+    // 终端实际渲染背景色 → 终端容器、状态栏/导航栏图标亮暗
     val terminalBgInt = effectiveColorScheme.background
     val terminalBgColor = Color(terminalBgInt)
     val isTerminalDark = terminalBgColor.luminance() < 0.5f
-
-    // 2. 大 TopAppBar 背景 → 默认沿用系统亮暗主题的固定 opaque 色；
-    //    开了动态取色就换成 Miuix 实际渲染的 surface，否则顶栏永远是纯黑白，动态色根本看不出来。
     val isSystemDarkTheme = isSystemInDarkTheme()
-    AppThemePrefs.init(context)
-    val materialYouEnabled by AppThemePrefs.materialYouEnabled.collectAsState()
-    val useMonetTopBar = materialYouEnabled && ApiCompat.isFeatureUsable(context, ApiCompat.Feature.MIUIX_DYNAMIC_COLOR)
-    val topBarOpaqueBg = when {
-        useMonetTopBar -> MiuixTheme.colorScheme.surface
-        isSystemDarkTheme -> Color(0xFF1C1B1F)
-        else -> Color(0xFFFFFFFF)
-    }
 
-    // 3. 大 TopAppBar 图标 → 从 opaque 背景 luminance 算
-    val topBarOpaqueContent = if (topBarOpaqueBg.luminance() > 0.5f) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val topBarOpaqueContentSecondary = topBarOpaqueContent.copy(alpha = 0.7f)
-
-    // 4. SmallTopAppBar 图标 → 从终端实际背景算
-    val topBarTerminalContent = if (isTerminalDark) Color.White else Color.Black
-    val topBarTerminalContentSecondary = if (isTerminalDark) Color.White.copy(alpha = 0.7f) else Color.Black.copy(alpha = 0.7f)
-
-    // 5. 关键！effective 根据 barCollapsed 切换来源：
-    //    - 展开态 (!barCollapsed) → opaque 颜色（系统亮暗 / Monet surface）
-    //    - 收缩态 (barCollapsed) → terminal 颜色（终端实际背景亮度）
-    val effectiveTopBarContentColor = if (!barCollapsed) topBarOpaqueContent else topBarTerminalContent
-    val effectiveTopBarContentColorSecondary = if (!barCollapsed) topBarOpaqueContentSecondary else topBarTerminalContentSecondary
-
-    // GlassTerminalBar 取色口径：
-    //    - 展开态跟随系统亮暗（Monet 开启时背景板换 surface，chrome 仍跟系统）
-    //    - 收缩态追终端背景亮度（深终端 → 暗色玻璃，亮终端 → 亮色玻璃）
-    val barColorStyle = if (!barCollapsed) {
-        GlassTerminalBarColorStyle.System
-    } else {
-        if (isTerminalDark) GlassTerminalBarColorStyle.Dark else GlassTerminalBarColorStyle.Light
-    }
-    // 渐隐背景板颜色：展开态 = opaque 板（系统/Monet），收缩态 = 终端背景的轻微色差版
-    // （浅底压暗、深底提亮），栏不再与内容完全同色。
-    val terminalBandColor = GlassTerminalBarDefaults.bandTint(terminalBgColor)
-    val barBandColor = if (!barCollapsed) topBarOpaqueBg else terminalBandColor
-
-    // 底部功能键栏：展开态沿用系统 surface / surfaceVariant 那套明暗；收缩态整块切到终端
-    // 色系——容器用与顶栏完全相同的微调色，按键再深/浅一档拉开层次，文字色跟终端亮暗。
-    val keyboardSurfaceBg =
-        if (barCollapsed) terminalBandColor else MiuixTheme.colorScheme.surface.copy(alpha = 0.95f)
-    val keyboardKeyBg =
-        if (barCollapsed) {
-            GlassTerminalBarDefaults.bandTint(terminalBgColor, steps = 2)
-        } else {
-            MiuixTheme.colorScheme.surfaceVariant
-        }
-    val keyboardContentColor = if (barCollapsed) topBarTerminalContent else MiuixTheme.colorScheme.onSurface
-
-    // GlassTerminalBar 的标题 / 副标题 / 副标题颜色
-    // 标题显隐仅收缩态生效（展开态始终显示大标题，逻辑不动）：
-    //   - 收缩态 + 工具栏展开（isTopBarCollapsed=false）→ 不显示标题
-    //   - 收缩态 + 工具栏收缩（isTopBarCollapsed=true，极简模式）→ 显示紧凑标题
-    // 极窄栏：收缩态且开启「进一步折叠控制栏」时，整条栏塌缩为仅居中显示终端标题的细横条
-    // （忽略极简模式对标题的隐藏），点击即恢复 TopBar。
-    val narrow = barCollapsed && furtherCollapseEnabled
-    // 内容顶部净空随 narrow 平滑过渡（与栏体切换动画同时长），避免切换时终端首行瞬跳。
-    val contentTopInset by animateDpAsState(
-        targetValue = if (narrow) 0.dp else GlassTerminalBarDefaults.ContentTopInset,
-        animationSpec = tween(
-            durationMillis = GlassTerminalBarDefaults.CollapseDuration,
-            easing = FastOutSlowInEasing,
-        ),
-        label = "consoleContentTopInset",
-    )
-    val barTitle = if (barCollapsed && !isTopBarCollapsed) {
-        ""
-    } else {
-        currentSessionName.ifEmpty { context.getString(R.string.terminal) }
-    }
-    // 副标题文案：会话已结束（红色）优先于新会话提示；展开态才可见，其余情况传空串即取消显示
-    val barSubtitle = when {
-        currentSessionIsDead -> if (sessionExitCode >= 0)
-            context.getString(R.string.session_exit_code_label, sessionExitCode)
-        else context.getString(R.string.session_ended)
-        showNewSessionLabel -> context.getString(R.string.new_session_handle, sessionDisplayNumber.toString())
-        else -> ""
-    }
-    val barSubtitleColor = when {
-        currentSessionIsDead -> Color(0xFFFF5252)
-        showNewSessionLabel -> effectiveTopBarContentColorSecondary
-        else -> Color.Unspecified
-    }
+    // 底部功能键栏对齐官方 Termux：黑底、白字，按下/修饰键激活为灰底红字。
+    val keyboardSurfaceBg = Color.Black
+    val keyboardContentColor = Color.White
 
 
-    fun updateInteractionTime(fromTopBar: Boolean = true) {
-        lastInteractionTime = System.currentTimeMillis()
-        lastInteractionFromTopBar = fromTopBar
-    }
-
-    fun markOutsideInteraction() {
-        lastInteractionTime = System.currentTimeMillis()
-        lastInteractionFromTopBar = false
-    }
 
     fun showSnack(message: String) {
         coroutineScope.launch {
@@ -397,7 +282,6 @@ fun TerminalDetailScreenCompose(
 
     fun toggleKeyboard() {
         KeyboardUtils.toggleSoftKeyboard(context)
-        updateInteractionTime()
     }
 
     /** 长按快捷命令面板不受软键盘禁用设置影响，短按需先过设置约束。 */
@@ -438,7 +322,6 @@ fun TerminalDetailScreenCompose(
 
     fun closeCurrentSession() {
         sessionManager.killSession(currentSession.id)
-        sessionKey++
         showSnack(context.getString(R.string.sessions_closed))
     }
 
@@ -498,94 +381,58 @@ fun TerminalDetailScreenCompose(
         showContextMenu = false
     }
 
-    /** 展开命令：重置新会话标签与无操作计时，把展开命令下给 GlassTerminalBar。 */
-    fun showTopBarTemporarily() {
-        showNewSessionLabel = false
-        sessionKey++
-        lastInteractionTime = System.currentTimeMillis()
-        lastInteractionFromTopBar = true
-        barCollapsed = false
+    /** 打开终端样式页（官方 Termux 的 Styling 入口）。 */
+    fun openStyling() {
+        try {
+            context.startActivity(Intent(context, com.termux.app.activities.TermuxStylingActivity::class.java))
+        } catch (_: Exception) {}
+        showContextMenu = false
     }
 
-    /** 收缩命令：把收缩命令下给 GlassTerminalBar（栏内部驱动滑行/渐隐动画）。 */
-    fun collapseTopBarAnimated() {
-        if (!barCollapsed) {
-            showNewSessionLabel = false
-            barCollapsed = true
+    /** 打开官方帮助（Termux Wiki）。 */
+    fun openHelp() {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TermuxConstants.TERMUX_WIKI_URL)))
+        } catch (_: Exception) {}
+        showContextMenu = false
+    }
+
+    /** 报告问题：跳转本仓库 Issues。 */
+    fun reportIssue() {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/motiyo/Termux-Ultra/issues")))
+        } catch (_: Exception) {}
+        showContextMenu = false
+    }
+
+    /** 分享长按选中的文本（由浮动工具栏「更多」传入）。 */
+    fun shareSelectedText() {
+        if (moreSelectedText.isEmpty()) return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, moreSelectedText)
         }
+        try {
+            context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share_selected_text)))
+        } catch (_: Exception) {}
+        showContextMenu = false
     }
 
     fun addNewSession(isFailSafe: Boolean = false) {
         // 效仿 Java 版控制台行为：新建终端（含安全会话）直接进入新会话
         val newSession = sessionManager.createDefaultSession(startImmediately = true, isFailsafe = isFailSafe)
         sessionManager.switchTo(newSession.id)
-        // TopAppBar 自动触发逻辑看齐 Java 版：
-        // 展开大 TopAppBar + 显示新会话副标题 + 重启 3 秒自动收起计时
-        if (barCollapsed) {
-            showTopBarTemporarily()
-        }
-        showNewSessionLabel = true
-        sessionKey++
-        lastInteractionTime = System.currentTimeMillis()
-        lastInteractionFromTopBar = true
     }
 
-    // 键盘底色深浅。导航栏透明后，桌布透出来的是键盘底（工具栏展开时），
-    // 图标明暗得跟着键盘走，跟状态栏看 topBarOpaqueBg 是同一个道理。
-    // 基准必须取实际涂的 keyboardSurfaceBg：收缩态它已换成终端色系，不能再拿 Miuix surface。
-    val keyboardSurfaceIsLight = keyboardSurfaceBg.luminance() > 0.5f
-
-    // 状态栏颜色适配（照搬 Java 版 L286-301）
-    // 展开态：状态栏透明，图标明暗跟 opaque 背景板（系统亮暗 / Monet surface）走；
-    // 收缩态：状态栏透明，图标明暗跟终端背景亮度走
-    LaunchedEffect(barCollapsed, topBarOpaqueBg, isTerminalDark, showToolbar, keyboardSurfaceIsLight) {
+    // 状态栏/导航栏透明，图标明暗跟随终端背景亮度（官方 Termux 也是终端贴状态栏）。
+    LaunchedEffect(isTerminalDark) {
         val act = context as? android.app.Activity
         if (act != null) {
             val window = act.window
             val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-            if (!barCollapsed) {
-                // 展开态：状态栏同样透明，底色由顶栏 Column 背景绘制。
-                // 若锁成 opaque 窗口色，对话框暗色遮罩只会压暗应用内容，
-                // 状态栏一条纯白漏在外面（浅色主题下尤其明显）。
-                window.statusBarColor = android.graphics.Color.TRANSPARENT
-                controller.isAppearanceLightStatusBars = topBarOpaqueBg.luminance() > 0.5f
-            } else {
-                // 收缩态：状态栏透明，图标明暗追终端背景
-                window.statusBarColor = android.graphics.Color.TRANSPARENT
-                controller.isAppearanceLightStatusBars = !isTerminalDark
-            }
-            // 导航栏颜色由 TermuxActivity 在 onCreate 里设（首帧即生效，避免闪一下不透明）。
-            // 这里只调图标明暗：工具栏展开时该区域透出键盘底色，收起时透出终端底色。
-            controller.isAppearanceLightNavigationBars =
-                if (showToolbar) keyboardSurfaceIsLight else !isTerminalDark
-        }
-    }
-
-    // 3 秒无操作自动收起 + 死会话强制保持展开的策略本体。
-    // 焦点来自 TopBar（lastInteractionFromTopBar）或会话列表/菜单/重命名对话框打开时，
-    // 持续保持展开、不跑收起计时——对应旧版「焦点在 TopBar 就保持扩展」的逻辑，
-    // 现在它只负责向 GlassTerminalBar 下命令，栏自身不做任何自动状态变更。
-    LaunchedEffect(sessionKey, currentSessionIsDead) {
-        lastInteractionTime = System.currentTimeMillis()
-        while (true) {
-            if (currentSessionIsDead) {
-                if (barCollapsed) showTopBarTemporarily()
-                delay(500)
-                continue
-            }
-            val now = System.currentTimeMillis()
-            val elapsed = now - lastInteractionTime
-            if (lastInteractionFromTopBar || showSessionList || showContextMenu || showRenameDialog) {
-                delay(100)
-                continue
-            }
-            if (elapsed >= 3000) {
-                collapseTopBarAnimated()
-                delay(500)
-                showNewSessionLabel = false
-                break
-            }
-            delay(100)
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            controller.isAppearanceLightStatusBars = !isTerminalDark
+            controller.isAppearanceLightNavigationBars = !isTerminalDark
         }
     }
 
@@ -598,22 +445,27 @@ fun TerminalDetailScreenCompose(
         }
     }
 
-    // 玻璃页背景层：终端内容整屏捕获为一层，供 GlassTerminalBar 的玻璃按钮实时采样模糊。
-    // 捕获只挂在内容上，栏身在层外——包进栏会让按钮采样到含自身的纹理。
-    val glassPage = rememberGlassPageBackdrop()
-
-    val addSessionEntry = DropdownEntry(
-        items = listOf(
-            DropdownItem(
-                text = context.getString(R.string.new_session),
-                onClick = { addNewSession() }
-            ),
-            DropdownItem(
-                text = context.getString(R.string.new_failsafe_session),
-                onClick = { addNewSession(isFailSafe = true) }
+    // 长按终端弹出的系统浮动工具栏：复制/粘贴由 libterminal 提供，这里追加「更多」。
+    // 点「更多」后 libterminal 会立刻关闭浮动工具栏，延后一帧再弹菜单，避免两个弹层
+    // 在同一帧争抢焦点导致菜单被一起关掉。
+    val moreLabel = context.getString(R.string.menu_more)
+    val copyLabel = context.getString(R.string.copy_text)
+    val pasteLabel = context.getString(R.string.paste_text)
+    val moreActionModeCustomizer = remember(moreLabel, copyLabel, pasteLabel) {
+        object : ActionModeCustomizer() {
+            override fun copyText(): String = copyLabel
+            override fun pasteText(): String = pasteLabel
+            override fun createActionModeItems(): List<ActionModeItem> = listOf(
+                ActionModeItem(title = moreLabel) { text ->
+                    moreSelectedText = text
+                    coroutineScope.launch {
+                        delay(120)
+                        showContextMenu = true
+                    }
+                }
             )
-        )
-    )
+        }
+    }
 
     /**
      * 终端面板：单屏与双分屏共用同一份渲染参数。
@@ -635,6 +487,7 @@ fun TerminalDetailScreenCompose(
             textBlinking = textBlinking,
             colorScheme = effectiveColorScheme,
             typeface = stylingTypeface,
+            actionModeCustomizer = moreActionModeCustomizer,
             extraKeysModifierReader = {
                 // libterminal 为输入法/虚拟键盘来源的输入读取该快照（走 inputCodePoint）。
                 // 读一次即消费粘滞态，于是粘滞的 CTRL/ALT 只作用于紧随其后的那一次输入；
@@ -668,158 +521,6 @@ fun TerminalDetailScreenCompose(
         )
     }
 
-    /**
-     * 玻璃版顶栏动作区：一整块玻璃面板（GlassTerminalBarActionsPanel）里排 5 个裸图标按钮，
-     * 按钮各自不再带底板 / 描边 / 阴影，成组观感对齐旧版 TopBarActionCard，材质升级为玻璃。
-     * 终端 / 键盘两键保留长按交互（重命名会话 / 快捷命令面板）。
-     */
-    @Composable
-    fun TerminalTopBarGlassActions() {
-        // 极简模式（isTopBarCollapsed）收起动作区时，按钮只是被裁到 0 宽——命中区还在，
-        // 点上去照样触发。所以整组按钮统一按该状态关闭手势，收起即彻底不可点。
-        val actionsEnabled = !isTopBarCollapsed
-        var showAddSessionMenu by remember { mutableStateOf(false) }
-        // 收起动作区时若菜单还开着，直接关掉，避免按钮隐了菜单还浮着。
-        LaunchedEffect(actionsEnabled) { if (!actionsEnabled) showAddSessionMenu = false }
-        GlassTerminalBarActionsPanel {
-            GlassTerminalBarPanelButton(
-                onClick = { updateInteractionTime(); showSessionList = true },
-                onLongClick = {
-                    updateInteractionTime()
-                    // 沙箱会话禁止重命名：清理逻辑以标题「沙箱会话」为锚点
-                    if (currentSessionName != context.getString(R.string.vortex_sandbox_session_title)) {
-                        renameValue = currentSessionName
-                        showRenameDialog = true
-                    }
-                },
-                enabled = actionsEnabled,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_terminal),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = effectiveTopBarContentColor
-                )
-            }
-            GlassTerminalBarPanelButton(
-                onClick = { updateInteractionTime(); toggleKeyboardRespectingSettings() },
-                onLongClick = { updateInteractionTime(); showQuickCommandSheet = true },
-                enabled = actionsEnabled,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_keyboard),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = effectiveTopBarContentColor
-                )
-            }
-            // 「+」原先走 OverlayIconDropdownMenu（内部是 miuix IconButton），按压反馈与其它按钮
-            // 不是一套，看着不像一组。这里改成和其余四键同款的 GlassTerminalBarPanelButton，
-            // 菜单弹层外挂到同一个 Box 里——弹层按自身布局坐标定位，位置与原先一致。
-            Box {
-                GlassTerminalBarPanelButton(
-                    onClick = { updateInteractionTime(); showAddSessionMenu = true },
-                    enabled = actionsEnabled,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = effectiveTopBarContentColor
-                    )
-                }
-                OverlayDropdownPopup(
-                    entry = addSessionEntry,
-                    show = showAddSessionMenu,
-                    onDismiss = { showAddSessionMenu = false },
-                    onDismissFinished = { showAddSessionMenu = false },
-                    maxHeight = null,
-                    dropdownColors = DropdownDefaults.dropdownColors(),
-                    renderInRootScaffold = true,
-                    collapseOnSelection = true,
-                )
-            }
-            GlassTerminalBarPanelButton(
-                onClick = { updateInteractionTime(); closeCurrentSession() },
-                enabled = actionsEnabled && !currentSessionIsDead
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_close),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = if (currentSessionIsDead)
-                        effectiveTopBarContentColor.copy(alpha = 0.3f)
-                    else effectiveTopBarContentColor
-                )
-            }
-            GlassTerminalBarPanelButton(
-                onClick = { updateInteractionTime(); showContextMenu = true },
-                enabled = actionsEnabled,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = effectiveTopBarContentColor
-                )
-            }
-        }
-    }
-
-    /**
-     * 栏首返回键：48dp 圆形玻璃 pill（全栏统一正圆）。
-     * 收缩态顶栏是压在终端内容上的 56dp 细条，图标必须自带玻璃底板 + 阴影
-     * 才不会糊进终端内容（与原 TopBarLeafIcon 玻璃态一致）。
-     */
-    @Composable
-    fun TerminalTopBarNavIcon() {
-        GlassIconButton(
-            onClick = { updateInteractionTime(); onBack() },
-            size = 48.dp,
-            shape = GlassShape(24.dp),
-            // 405 合并前的显式口径：返回键 pill 自身不带外边距，贴边留白由骨架导航槽
-            // 的 6dp 包裹（GlassTopBarButtonPadding）提供。
-            padding = 0.dp,
-        ) {
-            Icon(
-                imageVector = MiuixIcons.Glass.ChevronBackward,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = effectiveTopBarContentColor
-            )
-        }
-    }
-
-    /**
-     * 栏尾把手：切换极简模式（isTopBarCollapsed）——进一步收起动作区。
-     * 标题显隐仅收缩态生效：工具栏收缩（极简）时显示紧凑标题，展开时隐藏。
-     * 展开 / 收缩命令本身仍只由计时与事件逻辑下发。同为 48dp 圆形玻璃 pill。
-     */
-    @Composable
-    fun TerminalTopBarTrailingIcon() {
-        GlassIconButton(
-            onClick = {
-                updateInteractionTime()
-                isTopBarCollapsed = !isTopBarCollapsed
-            },
-            size = 48.dp,
-            // 与动作区面板之间留出标准按钮间距（包装层默认外边距 = vendored ButtonPadding
-            // 6dp，相邻玻璃 pill 合计 12dp），0 会让面板和把手贴死。
-            shape = GlassShape(24.dp),
-        ) {
-            Icon(
-                // 左侧返回键是 chevron（描边 V 形），折叠把手必须换成实心三角才不撞形。
-                // 注意 KeyboardArrow 家族连 Filled 变体也是 chevron，真正的实心楔形是
-                // ArrowLeft/ArrowRight（M10 17l5-5-5-5v10z）。楔形 @24dp 墨迹仅 25dp²，
-                // 取 32dp 后约 44dp²，与返回 chevron 的 ~46dp² 视觉重量相当。
-                imageVector = if (isTopBarCollapsed) Icons.AutoMirrored.Filled.ArrowRight else Icons.AutoMirrored.Filled.ArrowLeft,
-                contentDescription = null,
-                modifier = Modifier.size(32.dp),
-                tint = effectiveTopBarContentColor
-            )
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -836,65 +537,6 @@ fun TerminalDetailScreenCompose(
                         .padding(bottom = 5.dp)
                 )
             },
-            topBar = {
-                // 终端控制台专属玻璃栏 GlassTerminalBar：
-                // - 收缩/展开只认 barCollapsed 命令，栏自身不自动改状态
-                // - 展开态：System 取色 + opaque 背景板（ Monet / 系统亮暗 ），文字图标追 opaque 亮度
-                // - 收缩态：追终端背景亮度取色 + 渐隐背景板用终端背景色，图标智能亮/暗
-                // - 副标题承载「新会话 / 会话已结束」提示（颜色随场景适配）
-                GlassTerminalBar(
-                    collapsed = barCollapsed,
-                    // 极窄栏：收缩态且开启「进一步折叠控制栏」时，整条栏塌缩为仅居中显示终端标题的细横条
-                    narrow = narrow,
-                    // 横屏时刘海/挖孔位于屏幕左右两侧：给整条顶栏加 cutout 水平避让
-                    // （竖屏时 cutoutStart/cutoutEnd 为 0，布局不变）
-                    modifier = Modifier.padding(start = cutoutStart, end = cutoutEnd),
-                    // 极窄栏只居中显示终端标题（不受极简模式对标题的隐藏影响）；其余态沿用既有 barTitle
-                    title = if (narrow) currentSessionName.ifEmpty { context.getString(R.string.terminal) } else barTitle,
-                    // 展开态大标题始终显示会话名，不受收缩态标题显隐逻辑影响
-                    largeTitle = currentSessionName.ifEmpty { context.getString(R.string.terminal) },
-                    subtitle = barSubtitle,
-                    subtitleColor = barSubtitleColor,
-                    bandColor = barBandColor,
-                    colorStyle = barColorStyle,
-                    contentColor = effectiveTopBarContentColor,
-                    backdrop = glassPage.backdrop,
-                    // 收缩态点击栏体空白处 = 展开命令（与旧版「点一下收缩态顶栏临时展开」一致）。
-                    // 走栏内部的 onBlankTap：原版 BlurTopAppBar 根节点会吞掉整栏点击，
-                    // 挂在外层 modifier 上永远收不到；栏内空白命中才回调，按钮手势不受影响。
-                    onBlankTap = if (barCollapsed) {
-                        { showTopBarTemporarily() }
-                    } else {
-                        null
-                    },
-                    navigationIcon = { TerminalTopBarNavIcon() },
-                    actions = {
-                        // 极简模式切换时动作区整体横向收起（对齐旧版 AnimatedVisibility 的
-                        // expandHorizontally(End) + fade 语义）。不用 AV 直做 Row 子级——
-                        // RowScope.AnimatedVisibility 首帧测量为 0 宽且不恢复，动作区会消失；
-                        // 这里自绘宽度裁切：内容右对齐，宽度随进度从末端收起，同步渐隐。
-                        val actionsWidth by animateFloatAsState(
-                            targetValue = if (!isTopBarCollapsed) 1f else 0f,
-                            animationSpec = tween(AppMotion.NORMAL, easing = FastOutSlowInEasing),
-                            label = "topBarActionsWidth"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer { alpha = actionsWidth }
-                                .layout { measurable, constraints ->
-                                    val placeable = measurable.measure(constraints)
-                                    val visibleWidth = (placeable.width * actionsWidth).roundToInt()
-                                    layout(visibleWidth, placeable.height) {
-                                        placeable.placeRelative(visibleWidth - placeable.width, 0)
-                                    }
-                                }
-                        ) {
-                            TerminalTopBarGlassActions()
-                        }
-                    },
-                    trailingIcon = { TerminalTopBarTrailingIcon() },
-                )
-            },
             bottomBar = {
                 if (showToolbar) {
                     Box(
@@ -907,7 +549,6 @@ fun TerminalDetailScreenCompose(
                             onSendKey = { bytes -> currentSession.write(bytes) },
                             effectiveContentColor = keyboardContentColor,
                             surfaceBg = keyboardSurfaceBg,
-                            keyBg = keyboardKeyBg,
                             modifiers = extraKeysModifiers,
                             onSendNamedKey = { keyCode, ctrl, alt ->
                                 terminalViewRef.value?.sendKeyEvent(keyCode, ctrl, alt)
@@ -918,28 +559,15 @@ fun TerminalDetailScreenCompose(
                 }
             }
         ) { padding ->
-            // 终端内容整屏捕获为一层（GlassTerminalBar 的玻璃按钮采样它做实时模糊），
-            // 层内先铺终端背景色，再让终端视图避让头部：
-            // - 栏身避让区（状态栏 + 玻璃栏当前高度）采样到的就是终端背景色，
-            //   band 渐隐到它、玻璃 pill 也落在它上面，与终端内容连成一片；
-            // - Scaffold 的 topPadding 即 GlassTerminalBar 的实测高度，展开/折叠逐帧
-            //   跟随，终端前几行始终留在栏下方可见，不会被玻璃栏盖住。
-            // - 栏下沿还有一段渐隐尾段（BandOverhang）压在内容上，内容按 ContentTopInset
-            //   再让一次，首行才落在尾段之后、不被洗白。极窄栏的渐隐在其自身高度内已
-            //   结束，不需要这段净空——极窄模式下不再让，把 12dp 也还给终端首行。
+            // 官方 Termux 观感：终端直接顶到状态栏下方，左右各留 3dp。
+            // 底色先铺满整屏（含状态栏区域），再按状态栏/底部按键栏高度避让。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(glassPage.contentModifier)
                     .background(terminalBgColor)
                     .padding(padding)
-                    .padding(top = contentTopInset)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            markOutsideInteraction()
-                        }
-                    }
+                    .padding(WindowInsets.statusBars.asPaddingValues())
+                    .padding(horizontal = 3.dp)
             ) {
                 if (rightPaneSession != null) {
                     // ===== 横屏/平板双分屏：左右各占一半，同时显示两个会话 =====
@@ -1108,6 +736,7 @@ fun TerminalDetailScreenCompose(
                 )
             }
 
+
             if (showContextMenu) {
                 OverlayDialog(
                     show = showContextMenu,
@@ -1120,10 +749,95 @@ fun TerminalDetailScreenCompose(
                                 .verticalScroll(scrollState)
                                 .padding(vertical = 4.dp)
                         ) {
+                            // ---- 会话 ----
                             ContextMenuItem(
                                 icon = {
                                     Icon(
-                                        imageVector = Icons.Rounded.TextFields,
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.terminal_menu_back_to_main),
+                                onClick = { showContextMenu = false; onBack() }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_terminal),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.session_list),
+                                onClick = { showContextMenu = false; showSessionList = true }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.new_session),
+                                onClick = { showContextMenu = false; addNewSession() }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.new_failsafe_session),
+                                onClick = { showContextMenu = false; addNewSession(isFailSafe = true) }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.rename_session),
+                                // 沙箱会话禁止重命名：清理逻辑以标题「沙箱会话」为锚点
+                                enabled = currentSessionName != context.getString(R.string.vortex_sandbox_session_title),
+                                onClick = {
+                                    showContextMenu = false
+                                    renameValue = currentSessionName
+                                    showRenameDialog = true
+                                }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = if (currentSessionIsDead) MiuixTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                                        else MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.terminal_menu_close_session),
+                                enabled = !currentSessionIsDead,
+                                onClick = { showContextMenu = false; closeCurrentSession() }
+                            )
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                            // ---- 终端 ----
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                         tint = MiuixTheme.colorScheme.onSurface
@@ -1146,23 +860,6 @@ fun TerminalDetailScreenCompose(
                                 enabled = currentSession.isRunning.value,
                                 onClick = { killSessionProcess() }
                             )
-
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                            ContextMenuItem(
-                                icon = {
-                                    Icon(
-                                        imageVector = if (isKeepScreenOn) Icons.Rounded.KeyboardArrowUp
-                                        else Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurface
-                                    )
-                                },
-                                text = if (isKeepScreenOn) context.getString(R.string.disable_keep_screen_on) else context.getString(R.string.keep_screen_on),
-                                trailing = if (isKeepScreenOn) "✓" else "",
-                                onClick = { toggleKeepScreenOn() }
-                            )
                             ContextMenuItem(
                                 icon = {
                                     Icon(
@@ -1178,6 +875,36 @@ fun TerminalDetailScreenCompose(
                             ContextMenuItem(
                                 icon = {
                                     Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.terminal_menu_quick_commands),
+                                onClick = { showContextMenu = false; showQuickCommandSheet = true }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isKeepScreenOn) Icons.Rounded.KeyboardArrowUp
+                                        else Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = if (isKeepScreenOn) context.getString(R.string.disable_keep_screen_on) else context.getString(R.string.keep_screen_on),
+                                trailing = if (isKeepScreenOn) "✓" else "",
+                                onClick = { toggleKeepScreenOn() }
+                            )
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                            // ---- 文本 ----
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
                                         imageVector = Icons.Rounded.Info,
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
@@ -1187,9 +914,37 @@ fun TerminalDetailScreenCompose(
                                 text = context.getString(R.string.share_session_dump),
                                 onClick = { shareTranscript() }
                             )
+                            // 仅当长按确实选中了文本时才显示；文本由浮动工具栏「更多」回调带过来。
+                            if (moreSelectedText.isNotEmpty()) {
+                                ContextMenuItem(
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MiuixTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    text = context.getString(R.string.action_share_selected_text),
+                                    onClick = { shareSelectedText() }
+                                )
+                            }
 
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
+                            // ---- 应用 ----
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Palette,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.style_settings_description),
+                                onClick = { openStyling() }
+                            )
                             ContextMenuItem(
                                 icon = {
                                     Icon(
@@ -1213,6 +968,30 @@ fun TerminalDetailScreenCompose(
                                 },
                                 text = context.getString(R.string.system_permissions),
                                 onClick = { requestPermissions() }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.HelpOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.action_open_help),
+                                onClick = { openHelp() }
+                            )
+                            ContextMenuItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BugReport,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurface
+                                    )
+                                },
+                                text = context.getString(R.string.action_report_issue),
+                                onClick = { reportIssue() }
                             )
                         }
                     }
@@ -1263,7 +1042,7 @@ fun TerminalDetailScreenCompose(
                 snackbarHostState = snackbarHostState,
             )
 
-            // 快捷指令 BottomSheet：长按 TopBar 键盘按钮触发
+            // 快捷指令 BottomSheet：由长按菜单「快捷命令」触发
             QuickCommandSheet(
                 show = showQuickCommandSheet,
                 onDismiss = { showQuickCommandSheet = false },
@@ -1364,8 +1143,11 @@ private val REPETITIVE_KEY_NAMES = setOf(
  */
 internal object TerminalKeyboardLayoutCalculator {
     val MIN_KEY_WIDTH = 28.dp
-    val HORIZONTAL_PADDING = 6.dp
-    val GAP = 3.dp
+    val HORIZONTAL_PADDING = 0.dp
+    val GAP = 0.dp
+
+    /** 官方 Termux 的按键高度（37.5dp），整条栏扁平铺满、无圆角。 */
+    val KEY_HEIGHT = 37.5.dp
 
     data class LayoutResult(
         val keyWidth: Dp,
@@ -1402,11 +1184,11 @@ internal object TerminalKeyboardLayoutCalculator {
 /**
  * 小键盘按键标签的字号策略：优先 11.sp，放不下就自动缩小字号，而不是截断成省略号。
  *
- * 按键宽高都是固定值（宽由 [BoxWithConstraints] 等分，高 32.dp），大字号或 CJK 标签
+ * 按键宽高都是固定值（宽由 [BoxWithConstraints] 等分，高 37.5dp），大字号或 CJK 标签
  * （自定义 extra-keys 布局里很常见）会超出按钮边界。11.sp 是原来的固定字号，作为上限
  * 保证正常标签的渲染与改动前完全一致；下限 6.sp 防止极小键宽下字号塌到不可读。
  *
- * 键高固定 32.dp，正常字号（≤11.sp）行高远小于键高，实际只有水平方向会触顶收缩；
+ * 键高固定 37.5dp，正常字号（≤11.sp）行高远小于键高，实际只有水平方向会触顶收缩；
  * 极端情况下（系统字体缩放很大）才会连带垂直收缩，同样是"保证显示完整"的预期行为。
  */
 private val KeyboardLabelAutoSize = TextAutoSize.StepBased(
@@ -1486,7 +1268,6 @@ private fun TerminalKeyboardToolbar(
     onSendKey: (ByteArray) -> Unit,
     effectiveContentColor: Color,
     surfaceBg: Color,
-    keyBg: Color,
     modifiers: ExtraKeysModifierState,
     onSendNamedKey: (keyCode: Int, ctrl: Boolean, alt: Boolean) -> Unit = { _, _, _ -> },
     onToggleKeyboard: () -> Unit = {}
@@ -1719,16 +1500,10 @@ private fun TerminalKeyboardToolbar(
                 .then(if (needsScroll) Modifier.horizontalScroll(hScroll) else Modifier)
         ) {
             Column(
-                modifier = Modifier
-                    .width(layout.contentWidth)
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.width(layout.contentWidth)
             ) {
                 for (row in rows) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = TerminalKeyboardLayoutCalculator.HORIZONTAL_PADDING),
-                        horizontalArrangement = Arrangement.spacedBy(TerminalKeyboardLayoutCalculator.GAP)
-                    ) {
+                    Row {
                         for (key in row) {
                             when (key) {
                                 is ToolbarKey.Simple -> KeyButton(
@@ -1736,7 +1511,6 @@ private fun TerminalKeyboardToolbar(
                                     onClick = key.onSend,
                                     repeats = key.repeats,
                                     keyWidth = keyWidth,
-                                    keyBg = keyBg,
                                     effectiveContentColor = effectiveContentColor
                                 )
                                 is ToolbarKey.ModifierKey -> SpecialKeyButton(
@@ -1746,7 +1520,6 @@ private fun TerminalKeyboardToolbar(
                                     onTap = key.onTap,
                                     onLongPress = key.onLongPress,
                                     keyWidth = keyWidth,
-                                    keyBg = keyBg,
                                     effectiveContentColor = effectiveContentColor
                                 )
                             }
@@ -1764,7 +1537,6 @@ private fun KeyButton(
     onClick: () -> Unit,
     repeats: Boolean,
     keyWidth: Dp,
-    keyBg: Color,
     effectiveContentColor: Color
 ) {
     // repeats 的键长按连发（对齐原版 PRIMARY_REPETITIVE_KEYS 的方向键/退格/翻页）。
@@ -1774,16 +1546,12 @@ private fun KeyButton(
     // 抬手时读它不跨快照，永不与连发协程产生竞态。
     val currentOnClick by rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
-    val background = if (pressed) {
-        MiuixTheme.colorScheme.primary.copy(alpha = 0.35f)
-    } else {
-        keyBg
-    }
+    // 官方 Termux：按键与整条栏同底色，只有按下时整格变灰。
+    val background = if (pressed) Color(0xFF9E9E9E) else Color.Transparent
 
     Box(
         modifier = Modifier
-            .size(width = keyWidth, height = 32.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(width = keyWidth, height = TerminalKeyboardLayoutCalculator.KEY_HEIGHT)
             .background(background)
             .pointerInput(repeats) {
                 // coroutineScope 让连发循环与抬手检测共享同一个作用域：
@@ -1842,25 +1610,19 @@ private fun SpecialKeyButton(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     keyWidth: Dp,
-    keyBg: Color,
     effectiveContentColor: Color = Color.White
 ) {
-    // 三态：未激活 / 粘滞（半透明，只作用于下一个按键）/ 锁定（实心 + 描边，持续生效到再次长按）。
+    // 三态：未激活 / 粘滞（半透明灰）/ 锁定（实心灰）。激活时文字用官方红色。
+    val active = sticky || locked
     val background = when {
-        locked -> MiuixTheme.colorScheme.primary
-        sticky -> MiuixTheme.colorScheme.primary.copy(alpha = 0.4f)
-        else -> keyBg
+        locked -> Color(0xFF9E9E9E)
+        sticky -> Color(0xFF9E9E9E).copy(alpha = 0.5f)
+        else -> Color.Transparent
     }
     Box(
         modifier = Modifier
-            .size(width = keyWidth, height = 32.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(width = keyWidth, height = TerminalKeyboardLayoutCalculator.KEY_HEIGHT)
             .background(background)
-            .then(
-                // 锁定态底是实心 primary，描边只有取 onPrimary 才在深浅两种终端底色上都可见。
-                if (locked) Modifier.border(2.dp, MiuixTheme.colorScheme.onPrimary, RoundedCornerShape(8.dp))
-                else Modifier
-            )
             .combinedClickable(onClick = onTap, onLongClick = onLongPress),
         contentAlignment = Alignment.Center
     ) {
@@ -1868,7 +1630,7 @@ private fun SpecialKeyButton(
             text = label,
             autoSize = KeyboardLabelAutoSize,
             fontWeight = FontWeight.Bold,
-            color = if (locked) MiuixTheme.colorScheme.onPrimary else effectiveContentColor,
+            color = if (active) Color(0xFFEF5350) else effectiveContentColor,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip

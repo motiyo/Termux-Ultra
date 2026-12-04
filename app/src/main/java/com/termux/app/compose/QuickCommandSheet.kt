@@ -105,7 +105,7 @@ fun QuickCommandSheet(
 /**
  * 快捷指令 WindowDialog（WindowDialog 模式）。
  * 独立窗口，不依赖 Scaffold 的 MiuixPopupHost。
- * 放在 TerminalTopBar（56dp ComposeView）里也能正常全屏弹出。
+ * 放在终端控制台的 ComposeView 里也能正常全屏弹出。
  *
  * content 里用 LazyColumn → 支持上下滑动。
  */

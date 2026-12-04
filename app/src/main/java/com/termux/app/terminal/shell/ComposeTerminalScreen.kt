@@ -35,6 +35,7 @@ import com.awkoo.libterminal.color.TerminalColorScheme
 import com.awkoo.libterminal.engine.TerminalSession
 import com.awkoo.libterminal.engine.TerminalCursorStyle
 import com.awkoo.libterminal.view.ExtraKeysModifierSnapshot
+import com.awkoo.libterminal.view.interact.ActionModeCustomizer
 import com.awkoo.libterminal.view.TerminalView as LibTerminalView
 import com.termux.R
 import com.termux.app.terminal.sixel.SixelImageBus
@@ -59,6 +60,8 @@ fun ComposeTerminalScreen(
     textBlinking: Boolean = true,
     colorScheme: TerminalColorScheme? = null,
     typeface: android.graphics.Typeface? = null,
+    // 长按终端时系统浮动工具栏（复制/粘贴）的扩展点：宿主可追加自定义项（如「更多」）。
+    actionModeCustomizer: ActionModeCustomizer? = null,
     // 工具栏锁定的 CTRL/ALT 只有通过这个读针才能作用于输入法输入：libterminal 在
     // InputConnection 的 inputCodePoint 中读取它，把 ctrl/alt 并入本次输入的修饰态。
     // 刻意不给默认值——漏传就等于静默失去该能力，让调用方必须显式表态。
@@ -90,6 +93,7 @@ fun ComposeTerminalScreen(
                         this.cursorStyle = cursorStyle
                         this.textBlinking = textBlinking
                         this.extraKeysModifierReader = extraKeysModifierReader
+                        this.actionModeCustomizer = actionModeCustomizer
                     }
                     addView(
                         tv,
@@ -111,6 +115,7 @@ fun ComposeTerminalScreen(
                 tv.cursorStyle = cursorStyle
                 tv.textBlinking = textBlinking
                 tv.extraKeysModifierReader = extraKeysModifierReader
+                tv.actionModeCustomizer = actionModeCustomizer
                 if (session != null && lastSessionId != session.id) {
                     tv.currentSession = session
                     lastSessionId = session.id
