@@ -25,6 +25,15 @@ class TerminalKeyboardToolbarTest {
     }
 
     @Test
+    fun testNarrowPhoneWidth_7Columns_fitsEvenly() {
+        // 320dp 紧凑型手机跑官方 7 键布局：320 / 7 ≈ 45.71dp，仍远高于 28dp 下限。
+        val result = TerminalKeyboardLayoutCalculator.calculate(320.dp, 7)
+        assertFalse("Official 7-key layout must not scroll on a 320dp screen", result.needsScroll)
+        assertEquals(320.dp / 7, result.keyWidth)
+        assertEquals(320.dp, result.contentWidth)
+    }
+
+    @Test
     fun testStandardPhoneWidth_12Columns_needsScroll() {
         // 360dp 手机自定义 12 列按键：
         // available = 360dp（无左右内边距）
