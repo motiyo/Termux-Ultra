@@ -3,6 +3,8 @@ package com.termux.app.compose
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +12,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -254,7 +259,7 @@ fun TerminalDetailScreenCompose(
     val isTerminalDark = terminalBgColor.luminance() < 0.5f
     val isSystemDarkTheme = isSystemInDarkTheme()
 
-    // 底部功能键栏对齐官方 Termux：黑底、白字，按下/修饰键激活为灰底红字。
+    // 底部功能键栏对齐官方 Termux：黑底、白字，按下整格灰底，修饰键激活只变红字。
     val keyboardSurfaceBg = Color.Black
     val keyboardContentColor = Color.White
 
@@ -1329,6 +1334,7 @@ private fun KeyButton(
     // 连发循环与抬手检测放在同一个手势协程里：didRepeat 是普通局部变量而非 Compose 状态，
     // 抬手时读它不跨快照，永不与连发协程产生竞态。
     val currentOnClick by rememberUpdatedState(onClick)
+    val performHaptic = rememberKeyHaptic()
     var pressed by remember { mutableStateOf(false) }
     // 官方 Termux：按键与整条栏同底色，只有按下时整格变灰。
     val background = if (pressed) Color(0xFF9E9E9E) else Color.Transparent
@@ -1368,7 +1374,11 @@ private fun KeyButton(
                             pressed = false
                         }
                         // 连发已经发过就不再补这一次点击，否则长按结束会多出一个字符。
-                        if (!didRepeat) currentOnClick()
+                        // 官方只在 click 回调里触发 KEYBOARD_TAP，长按连发不震。
+                        if (!didRepeat) {
+                            performHaptic()
+                            currentOnClick()
+                        }
                     }
                 }
             },
@@ -1397,18 +1407,25 @@ private fun SpecialKeyButton(
     keyHeight: Dp,
     effectiveContentColor: Color = Color.White
 ) {
-    // 三态：未激活 / 粘滞（半透明灰）/ 锁定（实心灰）。激活时文字用官方红色。
+    // 官方 ExtraKeysView：按下时整格灰底；粘滞/锁定只把文字变红，不保留背景。
     val active = sticky || locked
-    val background = when {
-        locked -> Color(0xFF9E9E9E)
-        sticky -> Color(0xFF9E9E9E).copy(alpha = 0.5f)
-        else -> Color.Transparent
-    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val background = if (pressed) Color(0xFF9E9E9E) else Color.Transparent
+    val performHaptic = rememberKeyHaptic()
     Box(
         modifier = Modifier
             .size(width = keyWidth, height = keyHeight)
             .background(background)
-            .combinedClickable(onClick = onTap, onLongClick = onLongPress),
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onLongClick = onLongPress,
+                onClick = {
+                    performHaptic()
+                    onTap()
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1420,6 +1437,33 @@ private fun SpecialKeyButton(
             softWrap = false,
             overflow = TextOverflow.Clip
         )
+    }
+}
+
+/**
+ * 官方 ExtraKeysView.performExtraKeyButtonHapticFeedback 的等价实现：
+ * 系统「触感反馈」开启时，每次按键点击触发 KEYBOARD_TAP。
+ * Termux 自身没有震动开关，行为完全跟随系统设置。
+ */
+@Composable
+private fun rememberKeyHaptic(): () -> Unit {
+    val context = LocalContext.current
+    val view = LocalView.current
+    return remember(context, view) {
+        {
+            val enabled = try {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                    0
+                ) != 0
+            } catch (e: Exception) {
+                false
+            }
+            if (enabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        }
     }
 }
 
