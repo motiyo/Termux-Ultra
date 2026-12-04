@@ -125,6 +125,15 @@ android {
     }
 
     signingConfigs {
+        // Debug 包固定签名：复用仓库内置的 Termux testkey（公开密钥，仅用于调试包，
+        // 与 release 私钥无关）。不配置时 AGP 会在每台 CI runner 上随机生成
+        // ~/.android/debug.keystore，导致每次构建签名都不同、无法互相覆盖安装。
+        debug {
+            storeFile file("testkey_untrusted.jks")
+            keyAlias "alias"
+            storePassword "xrj45yWGLbsO7W0v"
+            keyPassword "xrj45yWGLbsO7W0v"
+        }
         release {
             storeFile file("ki-terminal-release.jks")
             // 【安全】签名口令一律外置，不得写回本文件：本仓库是公开的，
@@ -175,6 +184,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled enableR8
             shrinkResources enableR8
