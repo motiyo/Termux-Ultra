@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.google.android.material.snackbar.Snackbar
 import com.awkoo.libterminal.color.TerminalColorScheme
 import com.termux.R
-import com.termux.app.terminal.shell.TerminalThemes
+import com.termux.app.terminal.shell.ComposeTerminalSettings
 import com.termux.app.utils.FontDownloader
 import com.termux.app.utils.SnackbarHelper
 import kotlinx.coroutines.launch
@@ -46,9 +46,11 @@ import kotlin.math.roundToInt
 
 private const val DEFAULT_FILENAME = "Default"
 
-// 主题来源：Termux:Styling 预设 / LibTerminal 内置主题 / 自定义
+// 与控制台设置页保持一致的字体大小档位（sp）。
+private val FONT_SIZE_VALUES = listOf(6, 8, 10, 12, 14, 16, 18, 20, 24)
+
+// 主题来源：Termux:Styling 预设 / 自定义
 private const val THEME_SOURCE_STYLING = "styling"
-private const val THEME_SOURCE_LIBTERMINAL = "libterminal"
 private const val THEME_SOURCE_CUSTOM = "custom"
 
 private val DEFAULT_TERMINAL_COLORS = run {
@@ -186,15 +188,20 @@ fun TermuxStylingScreen(
     val glassPage = rememberGlassPageBackdrop()
     val scrollBehavior = MiuixScrollBehavior()
 
+    ComposeTerminalSettings.init(context)
+    val fontSize by ComposeTerminalSettings.fontSize.collectAsState()
+
     val colorItems = remember { loadStyleItems(context, "colors", ".properties") }
     val fontItems = remember { (listOf(DEFAULT_FILENAME) + TerminalFontCatalog.allFonts(context)).map(::StyleItem) }
 
     val prefs = remember { context.getSharedPreferences("termux_styling", Context.MODE_PRIVATE) }
 
-    // 主题来源（默认 styling 以保证向后兼容：已配置的用户行为与旧版完全一致）
-    var themeSource by remember { mutableStateOf(prefs.getString("theme_source", THEME_SOURCE_STYLING) ?: THEME_SOURCE_STYLING) }
-    // LibTerminal 预设主题名（默认 Default Dark）
-    var libTerminalThemeName by remember { mutableStateOf(prefs.getString("libterminal_theme", "Default Dark") ?: "Default Dark") }
+    // 主题来源（默认 styling 以保证向后兼容：已配置的用户行为与旧版完全一致）。
+    // 旧版本可能存过已移除的 "libterminal"，统一回退到 styling，避免两个单选项都不选中。
+    var themeSource by remember {
+        val saved = prefs.getString("theme_source", THEME_SOURCE_STYLING)
+        mutableStateOf(if (saved == THEME_SOURCE_CUSTOM) THEME_SOURCE_CUSTOM else THEME_SOURCE_STYLING)
+    }
     // 自定义主题颜色（默认取 LibTerminal 深色方案的背景/前景）
     var customBg by remember { mutableStateOf(prefs.getString("custom_bg", null)?.let { parseArgbOrNull(it) } ?: TerminalColorScheme.dark().background) }
     var customFg by remember { mutableStateOf(prefs.getString("custom_fg", null)?.let { parseArgbOrNull(it) } ?: TerminalColorScheme.dark().foreground) }
@@ -222,12 +229,9 @@ fun TermuxStylingScreen(
     }
     var currentFont by remember { mutableStateOf(prefs.getString("selected_font_name", null) ?: currentFontItem.displayName) }
 
-    val previewColors = remember(themeSource, currentColorItem, libTerminalThemeName, customBg, customFg) {
+    val previewColors = remember(themeSource, currentColorItem, customBg, customFg) {
         when (themeSource) {
             THEME_SOURCE_STYLING -> loadColorScheme(context, currentColorItem.fileName.takeIf { it != DEFAULT_FILENAME })
-            THEME_SOURCE_LIBTERMINAL -> terminalColorsFromScheme(
-                TerminalThemes.findByName(libTerminalThemeName)?.terminalColorScheme ?: TerminalColorScheme.dark()
-            )
             else -> terminalColorsFromScheme(
                 TerminalColorScheme.custom(foreground = customFg, background = customBg, cursor = deriveCursor(customBg))
             )
@@ -245,13 +249,6 @@ fun TermuxStylingScreen(
         currentColorItem = item
         currentColor = if (item.fileName == DEFAULT_FILENAME) "Default" else item.displayName
         copyStyleFile(context, item, isColors = true)
-    }
-
-    fun selectLibTerminalTheme(name: String) {
-        libTerminalThemeName = name
-        prefs.edit().putString("libterminal_theme", name).apply()
-        val scheme = TerminalThemes.findByName(name)?.terminalColorScheme ?: TerminalColorScheme.dark()
-        applyScheme(scheme)
     }
 
     fun applyCustomTheme() {
@@ -294,7 +291,6 @@ fun TermuxStylingScreen(
         // 切换到某来源时立刻把该来源的方案落到 colors.properties，终端实时刷新
         when (source) {
             THEME_SOURCE_STYLING -> selectColor(currentColorItem)
-            THEME_SOURCE_LIBTERMINAL -> selectLibTerminalTheme(libTerminalThemeName)
             THEME_SOURCE_CUSTOM -> applyCustomTheme()
         }
     }
@@ -342,10 +338,8 @@ fun TermuxStylingScreen(
         colorItems.indexOfFirst { it.fileName == currentColorItem.fileName }.coerceAtLeast(0)
     }
 
-    val libTerminalDropdownItems = remember { TerminalThemes.ALL.map { DropdownItem(text = it.name) } }
-    val libTerminalSelectedIndex = remember(libTerminalThemeName) {
-        TerminalThemes.ALL.indexOfFirst { it.name == libTerminalThemeName }.coerceAtLeast(0)
-    }
+    val fontSizeItems = remember { FONT_SIZE_VALUES.map { DropdownItem(text = "${it}sp") } }
+    val fontSizeSelectedIndex = FONT_SIZE_VALUES.indexOf(fontSize).coerceAtLeast(0)
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -394,7 +388,7 @@ fun TermuxStylingScreen(
                     Spacer(Modifier.height(12.dp))
                 }
 
-                // 主题来源三选一（RadioButtonPreference）
+                // 主题来源二选一（RadioButtonPreference）
                 item {
                     SettingCard {
                         Column {
@@ -403,16 +397,6 @@ fun TermuxStylingScreen(
                                 summary = stringResource(R.string.theme_source_styling_desc),
                                 selected = themeSource == THEME_SOURCE_STYLING,
                                 onClick = { onThemeSourceChange(THEME_SOURCE_STYLING) }
-                            )
-                            HorizontalDivider(
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f),
-                                modifier = Modifier.padding(start = 72.dp, end = 16.dp)
-                            )
-                            RadioButtonPreference(
-                                title = stringResource(R.string.theme_source_libterminal),
-                                summary = stringResource(R.string.theme_source_libterminal_desc),
-                                selected = themeSource == THEME_SOURCE_LIBTERMINAL,
-                                onClick = { onThemeSourceChange(THEME_SOURCE_LIBTERMINAL) }
                             )
                             HorizontalDivider(
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f),
@@ -443,18 +427,6 @@ fun TermuxStylingScreen(
                                         selectedIndex = colorSelectedIndex,
                                         onSelectedIndexChange = { idx ->
                                             selectColor(colorItems[idx])
-                                        },
-                                        startAction = { SettingIcon(R.drawable.ic_palette) }
-                                    )
-                                }
-                                THEME_SOURCE_LIBTERMINAL -> {
-                                    OverlaySpinnerPreference(
-                                        title = stringResource(R.string.preset_theme),
-                                        summary = libTerminalThemeName,
-                                        items = libTerminalDropdownItems,
-                                        selectedIndex = libTerminalSelectedIndex,
-                                        onSelectedIndexChange = { idx ->
-                                            selectLibTerminalTheme(TerminalThemes.ALL[idx].name)
                                         },
                                         startAction = { SettingIcon(R.drawable.ic_palette) }
                                     )
@@ -496,6 +468,24 @@ fun TermuxStylingScreen(
                                 selectFont(fontItems[idx])
                             },
                             startAction = { SettingIcon(R.drawable.ic_edit) }
+                        )
+                    }
+                }
+
+                item { Spacer(Modifier.height(12.dp)) }
+
+                // 字体大小：与「控制台设置」共用同一个值，改完终端立即生效。
+                item {
+                    SettingCard {
+                        OverlaySpinnerPreference(
+                            title = stringResource(R.string.font_size),
+                            summary = "${fontSize}sp",
+                            items = fontSizeItems,
+                            selectedIndex = fontSizeSelectedIndex,
+                            onSelectedIndexChange = { idx ->
+                                ComposeTerminalSettings.setFontSize(FONT_SIZE_VALUES[idx])
+                            },
+                            startAction = { SettingIcon(R.drawable.ic_text_size) }
                         )
                     }
                 }

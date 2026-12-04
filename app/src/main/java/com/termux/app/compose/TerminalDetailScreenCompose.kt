@@ -40,10 +40,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +68,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.termux.R
 import com.termux.app.terminal.shell.ComposeSessionManager
 import com.termux.app.terminal.shell.ComposeTerminalSettings
@@ -1221,28 +1226,35 @@ private fun TerminalKeyboardToolbar(
         return matrix.map { row -> row.map { btn -> mapButton(btn) } }
     }
 
-    val useCustom by com.termux.app.terminal.shell.ComposeTerminalSettings.useCustomKeyboardLayout.collectAsState()
-
-    val rows: List<List<ToolbarKey>> = remember(useCustom) {
-        if (useCustom) {
-            // 读取 Termux 键盘布局配置文件（~/.termux/termux.properties 的 extra-keys）。
-            // 不能走静态 TermuxAppSharedProperties.getProperties()：全仓库没有任何地方调用它的
-            // init()，该单例恒为 null，会静默退化成内置默认布局。这里自建 app 侧实例并显式
-            // 从磁盘加载，拿到的是与经典终端完全一致的解析结果（未配置时即 Termux 内置默认布局）。
-            // 单文件同步读取，与 app 启动路径一致，不值得为此引入异步状态。
-            val matrix = try {
-                TermuxAppSharedProperties(context)
-                    .apply { loadTermuxPropertiesFromDisk() }
-                    .getExtraKeysInfo()
-                    ?.getMatrix()
-            } catch (e: Exception) {
-                android.util.Log.w("TerminalKeyboardToolbar", "读取自定义键盘布局失败，回退内置默认布局", e)
-                null
-            }
-            if (matrix != null) buildCustomLayout(matrix) else buildDefaultLayout()
-        } else {
-            buildDefaultLayout()
+    // 官方 Termux 语义：不再有「使用自定义键盘布局」开关，始终读取
+    // termux.properties 的 extra-keys；未配置时 ExtraKeysInfo 返回内置默认布局。
+    // 从设置页返回时重新读一次，避免改完 extra-keys 必须重启进程才生效。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var layoutRefreshTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) layoutRefreshTick++
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val rows: List<List<ToolbarKey>> = remember(layoutRefreshTick) {
+        // 读取 Termux 键盘布局配置文件（~/.termux/termux.properties 的 extra-keys）。
+        // 不能走静态 TermuxAppSharedProperties.getProperties()：全仓库没有任何地方调用它的
+        // init()，该单例恒为 null，会静默退化成内置默认布局。这里自建 app 侧实例并显式
+        // 从磁盘加载，拿到的是与经典终端完全一致的解析结果（未配置时即 Termux 内置默认布局）。
+        // 单文件同步读取，与 app 启动路径一致，不值得为此引入异步状态。
+        val matrix = try {
+            TermuxAppSharedProperties(context)
+                .apply { loadTermuxPropertiesFromDisk() }
+                .getExtraKeysInfo()
+                ?.getMatrix()
+        } catch (e: Exception) {
+            android.util.Log.w("TerminalKeyboardToolbar", "读取自定义键盘布局失败，回退内置默认布局", e)
+            null
+        }
+        if (matrix != null) buildCustomLayout(matrix) else buildDefaultLayout()
     }
 
     val hScroll = rememberScrollState()

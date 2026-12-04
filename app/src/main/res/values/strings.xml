@@ -157,7 +157,7 @@
     <string name="text_settings">Text Settings</string>
     <string name="model_params_settings">Model Parameters</string>
     <string name="key_settings">Key Settings</string>
-    <string name="key_settings_desc">Soft keyboard, hardware keyboard, custom layout</string>
+    <string name="key_settings_desc">Soft keyboard, hardware keyboard</string>
     <string name="console_log">Console Log</string>
     <string name="console_log_desc">Key logging, log level</string>
     <string name="console_personalization">Console Personalization</string>
@@ -969,14 +969,11 @@
     <string name="font_download_failed">Failed to download font %1$s, check your network and retry</string>
     <string name="font_missing_fallback">Font %1$s is unavailable, reverted to default font</string>
 
-    <!-- Styling theme source (libterminal 4.1.2 / custom theme) -->
+    <!-- Styling theme source (Termux:Styling presets / custom theme) -->
     <string name="theme_source_styling">Termux:Styling Theme</string>
     <string name="theme_source_styling_desc">Use Termux:Styling color presets</string>
-    <string name="theme_source_libterminal">LibTerminal Theme</string>
-    <string name="theme_source_libterminal_desc">Use built-in LibTerminal color themes</string>
     <string name="theme_source_custom">Custom Theme</string>
     <string name="theme_source_custom_desc">Pick your own background and font colors</string>
-    <string name="preset_theme">Preset Theme</string>
     <string name="custom_bg_color">Background Color</string>
     <string name="custom_fg_color">Font Color</string>
     <string name="font_not_installed">Not installed</string>
@@ -1495,8 +1492,6 @@
     <string name="soft_keyboard_only_if_no_hardware_desc">Automatically disable the soft keyboard when a physical keyboard is detected</string>
     <string name="terminal_key_logging">Terminal key logging</string>
     <string name="terminal_key_logging_desc">Log hardware key events and app-initiated input (IME text input is not captured)</string>
-    <string name="use_custom_keyboard_layout">Use custom keyboard layout</string>
-    <string name="use_custom_keyboard_layout_desc">Read the layout from the extra-keys property in ~/.termux/termux.properties instead of the built-in default layout. Takes effect after reopening the terminal.</string>
     <string name="soft_keyboard_disabled_by_settings">Soft keyboard is disabled in settings</string>
     <string name="soft_keyboard_disabled_by_hardware">Hardware keyboard detected, soft keyboard not shown</string>
     <string name="rename_session">Rename session</string>

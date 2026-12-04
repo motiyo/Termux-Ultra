@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.runtime.Composable
@@ -38,7 +37,10 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 按键设置页（独立 Activity）：启用软键盘、使用物理键盘时禁用软键盘、使用自定义按键布局。
+ * 按键设置页（独立 Activity）：启用软键盘、使用物理键盘时禁用软键盘。
+ *
+ * 自定义按键布局不再提供开关：终端始终读取 termux.properties 的 extra-keys，
+ * 未配置时使用内置官方布局，行为与官方 Termux 一致。
  *
  * 与控制台设置页同套 UI 范式（玻璃顶栏 + SettingCard + StateFlow 即时生效）。
  */
@@ -51,7 +53,6 @@ fun KeySettingsScreen(onBack: () -> Unit) {
     ComposeTerminalSettings.init(context)
     val softKeyboard by ComposeTerminalSettings.softKeyboard.collectAsState()
     val softKeyboardOnlyIfNoHardware by ComposeTerminalSettings.softKeyboardOnlyIfNoHardware.collectAsState()
-    val useCustomKeyboardLayout by ComposeTerminalSettings.useCustomKeyboardLayout.collectAsState()
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -105,13 +106,6 @@ fun KeySettingsScreen(onBack: () -> Unit) {
                                 checked = softKeyboardOnlyIfNoHardware,
                                 onCheckedChange = { ComposeTerminalSettings.setSoftKeyboardOnlyIfNoHardware(it) },
                                 startAction = { SettingIcon(Icons.Rounded.DesktopWindows) }
-                            )
-                            SwitchPreference(
-                                title = stringResource(R.string.use_custom_keyboard_layout),
-                                summary = stringResource(R.string.use_custom_keyboard_layout_desc),
-                                checked = useCustomKeyboardLayout,
-                                onCheckedChange = { ComposeTerminalSettings.setUseCustomKeyboardLayout(it) },
-                                startAction = { SettingIcon(Icons.Rounded.Dashboard) }
                             )
                         }
                     }
