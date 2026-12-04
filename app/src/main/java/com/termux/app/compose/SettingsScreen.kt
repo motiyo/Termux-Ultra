@@ -1250,9 +1250,6 @@ fun SettingsScreen(
             }
 
             if (searchQuery.isBlank()) {
-            // ---------- GitHub 账户 ----------
-            item(key = "github_account") { GitHubAccountCard() }
-
             // ---------- Appearance ----------
             item(key = "section_appearance") { SmallTitle(text = context.getString(R.string.appearance)) }
             item(key = "card_appearance") {

@@ -888,15 +888,6 @@ fun OverviewScreen(
                     backdrop = LocalGlassTopAppBarBackdrop.current,
                     title = stringResource(R.string.overview_title),
                     scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        GitHubLoginStatusIcon(
-                            onNavigateToAccount = {
-                                context.startActivity(
-                                    Intent(context, com.termux.app.activities.GitHubAccountActivity::class.java)
-                                )
-                            }
-                        )
-                    },
 
                     actions = {
                         Row(

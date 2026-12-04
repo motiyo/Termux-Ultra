@@ -18,11 +18,8 @@
         android:name="android.software.leanback"
         android:required="false" />
 
-    <!-- Android 11+ 包可见性：声明后才能检测/唤起 GitHub 官方 App（com.github.android），
-         否则 resolveActivity 一律返回 null，只能回退浏览器。当前 targetSdk 28 尚未受限，
-         先声明好以免后续抬升 targetSdk 时静默失效。 -->
+    <!-- Android 11+ 包可见性：声明后才能在 RustDesk 会话中检测/唤起官方客户端。 -->
     <queries>
-        <package android:name="com.github.android" />
         <!-- RustDesk 会话交接给官方客户端（见 RustDeskClient）；不声明则查不到安装状态 -->
         <package android:name="com.carriez.flutter_hbb" />
     </queries>
@@ -111,31 +108,6 @@
         <activity
             android:name=".app.activities.ThirdPartyCenterActivity"
             android:label="@string/third_party_center"
-            android:exported="false" />
-
-        <activity
-            android:name=".app.activities.GitHubAccountActivity"
-            android:label="@string/github_account_title"
-            android:exported="false" />
-        <activity
-            android:name=".app.activities.GitHubIssuesActivity"
-            android:label="@string/github_topics_title"
-            android:exported="false" />
-        <activity
-            android:name=".app.activities.GitHubIssueDetailActivity"
-            android:label="@string/github_issue_detail_label"
-            android:exported="false" />
-        <activity
-            android:name=".app.activities.GitHubFeedbackActivity"
-            android:label="@string/github_feedback_page_title"
-            android:exported="false" />
-        <activity
-            android:name=".app.activities.GitHubPullRequestsActivity"
-            android:label="@string/github_prs_title"
-            android:exported="false" />
-        <activity
-            android:name=".app.activities.GitHubPullRequestDetailActivity"
-            android:label="@string/github_pr_detail_title"
             android:exported="false" />
 
         <activity
