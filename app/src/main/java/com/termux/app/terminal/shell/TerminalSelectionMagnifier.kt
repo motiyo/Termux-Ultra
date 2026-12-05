@@ -1,20 +1,17 @@
 package com.termux.app.terminal.shell
 
 import android.annotation.SuppressLint
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.Paint
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
-import android.widget.Magnifier
 import com.awkoo.libterminal.view.TerminalView
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -34,6 +31,9 @@ internal class TerminalSelectionMagnifier private constructor(
     private val isSelectionActive = controllerClass.getMethod("isActive")
     private val getSelectors = controllerClass.getMethod("getSelectors", IntArray::class.java)
     private val renderSelection = controllerClass.getMethod("render")
+    private val setSelectionActionMode = controllerClass.getMethod("setSelectionActionMode")
+    private val selectionActiveField = controllerClass.field("isSelectingText")
+    private val selectionStartTimeField = controllerClass.field("showStartTime")
     private val selectionStartRowField = controllerClass.field("selectionStartRow")
     private val selectionEndRowField = controllerClass.field("selectionEndRow")
     private val selectionStartColField = controllerClass.field("selectionStartCol")
@@ -46,6 +46,7 @@ internal class TerminalSelectionMagnifier private constructor(
     private val emulatorClass = Class.forName("com.awkoo.libterminal.engine.TerminalEmulator")
     private val emulatorColumnsField = emulatorClass.getField("columns")
     private val getScreen = emulatorClass.getMethod("getScreen")
+    private val setInputPaused = emulatorClass.getMethod("setInputPaused", Boolean::class.javaPrimitiveType!!)
     private val screenClass = Class.forName("com.awkoo.libterminal.engine.buffer.TerminalBuffer")
     private val snapAlignClass = Class.forName("com.awkoo.libterminal.engine.buffer.SnapAlign")
     private val snapStart = snapAlignClass.getField("Start").get(null)
@@ -68,24 +69,38 @@ internal class TerminalSelectionMagnifier private constructor(
     private val handles = listOf("startHandle", "endHandle").map {
         controllerClass.field(it).get(controller) as View
     }
-    // 手柄弹窗在整词位置创建后，update() 只异步挪窗；先丢弃旧弹窗，
-    // 让修正后的 render() 直接按最终坐标创建，避免闪一下默认位置。
-    private val hideHandlePopup = handles.map { it.javaClass.getMethod("hide") }
+    private val touchHandler = viewClass.field("touchHandler").get(terminalView)!!
+    private val recognizer = touchHandler.javaClass.getMethod("getGestureRecognizer").invoke(touchHandler)!!
+    private val gestureListenerField = recognizer.javaClass.field("listener")
+    private val originalGestureListener = gestureListenerField.get(recognizer)!!
+    private val isScaling = recognizer.javaClass.getMethod("isInProgress")
+    private val gestureListener = Proxy.newProxyInstance(
+        originalGestureListener.javaClass.classLoader,
+        arrayOf(gestureListenerField.type)
+    ) { _, method, args ->
+        if (method.name == "onLongPress") {
+            // 在长按回调内直接建立单字选区，不调用库会扩展整词的 show()。
+            // 不依赖下一帧或 ACTION_UP/CANCEL 之前是否还能收到绘制回调。
+            startSingleCharacterSelection(args!![0] as MotionEvent)
+            null
+        } else {
+            try {
+                method.invoke(originalGestureListener, *(args ?: emptyArray()))
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        }
+    }
 
     private val density = terminalView.resources.displayMetrics.density
     private val selection = IntArray(4)
     private val visibleRect = Rect()
     private val windowFrame = Rect()
     private val screenLocation = IntArray(2)
-    private val windowLocation = IntArray(2)
-    private val contentOverlay = ContentMaskOverlay()
 
-    private var magnifier: Magnifier? = null
-    private var lastPlacement: LensPlacement? = null
+    private var magnifier: TerminalSelectionLens? = null
     private var observedTree: ViewTreeObserver? = null
     private var draggedEndpoint: Int? = null
-    private var selectionAdjusted = false
-    private var handlesSuppressed = false
     private var pressX = 0f
     private var pressY = 0f
 
@@ -95,7 +110,8 @@ internal class TerminalSelectionMagnifier private constructor(
             if (isSelectingText()) {
                 showSelectionRow()
             } else {
-                hideMagnifier()
+                // 选区可能被工具栏或窗口焦点变化结束，此时不会再有触摸事件收尾。
+                endGesture()
             }
         } catch (e: Exception) {
             Log.w(TAG, "读取终端选区或显示放大镜失败", e)
@@ -105,33 +121,13 @@ internal class TerminalSelectionMagnifier private constructor(
 
     private val drawListener = ViewTreeObserver.OnPreDrawListener {
         try {
-            // 库会先扩展成单词，必须在首次绘制前收窄，避免整行高亮闪一下。
-            // 拖动手柄时沿用已有选区，不能再重置到最初按下的字符。
-            if (draggedEndpoint == null && !selectionAdjusted && isSelectingText()) {
-                discardDefaultHandlePopups()
-                if (!selectPressedCharacter()) {
-                    // Do not let the default word selection reach a visible frame if the
-                    // emulator is still initializing. Retry on the next frame instead.
-                    terminalView.postInvalidateOnAnimation()
-                    return@OnPreDrawListener false
-                }
-                selectionAdjusted = true
-                revealInitialHandles()
-            }
-            // 等修正后的选区提交后再取像素，避免放大镜采到上一帧。
+            // 选区已经在长按回调内初始化；这里只等待终端提交后刷新镜面。
             observedTree?.let { tree ->
                 tree.unregisterFrameCommitCallback(refreshMagnifier)
                 tree.registerFrameCommitCallback(refreshMagnifier)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "绘制前修正终端选区失败", e)
-            val retryCorrection = runCatching {
-                draggedEndpoint == null && !selectionAdjusted && isSelectingText()
-            }.getOrDefault(false)
-            if (retryCorrection) {
-                terminalView.postInvalidateOnAnimation()
-                return@OnPreDrawListener false
-            }
+            Log.w(TAG, "刷新终端放大镜失败", e)
             endGesture()
         }
         true
@@ -154,10 +150,6 @@ internal class TerminalSelectionMagnifier private constructor(
                 MotionEvent.ACTION_DOWN -> {
                     endGesture()
                     if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !isSelectingText()) {
-                        // TextSelectionCursorController.show() synchronously lays out and shows
-                        // the default (word-expanded) handles. Keep them invisible until the
-                        // pre-draw correction has installed the pressed character.
-                        suppressInitialHandles()
                         pressX = event.x
                         pressY = event.y
                         observeSelection()
@@ -186,6 +178,7 @@ internal class TerminalSelectionMagnifier private constructor(
                 false
             }
         }
+        gestureListenerField.set(recognizer, gestureListener)
     }
 
     private fun isSelectingText() = isSelectionActive.invoke(controller) as Boolean
@@ -202,32 +195,46 @@ internal class TerminalSelectionMagnifier private constructor(
         observedTree = tree
     }
 
-    private fun suppressInitialHandles() {
-        if (handlesSuppressed) return
-        handlesSuppressed = true
-        handles.forEach { it.visibility = View.INVISIBLE }
-    }
+    private fun startSingleCharacterSelection(event: MotionEvent) {
+        if (isScaling.invoke(recognizer) as Boolean || isSelectingText()) return
+        // 尽力确保终端持有焦点；某些宿主未声明 focusable 时仍应允许选择文本。
+        terminalView.requestFocus()
+        val emulator = getEmulator.invoke(terminalView) ?: return
 
-    /** 在首次绘制前移除按整词位置创建的弹窗；它们此时仍是隐藏的，不会看到跳动。 */
-    private fun discardDefaultHandlePopups() {
-        if (!handlesSuppressed) return
-        handles.forEachIndexed { index, handle ->
-            runCatching { hideHandlePopup[index].invoke(handle) }
-                .onFailure { Log.w(TAG, "丢弃默认选择手柄失败", it) }
+        endGesture()
+        pressX = event.x
+        pressY = event.y
+        try {
+            synchronized(emulator) {
+                // 沿用库的冻结、保护时间和选择生命周期，唯独不做整词扩展。
+                setInputPaused.invoke(emulator, true)
+                if (!selectPressedCharacter()) {
+                    setInputPaused.invoke(emulator, false)
+                    return
+                }
+                selectionStartTimeField.setLong(controller, System.currentTimeMillis())
+                selectionActiveField.setBoolean(controller, true)
+            }
+            terminalView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            renderSelection.invoke(controller)
+            setSelectionActionMode.invoke(controller)
+            observeSelection()
+            terminalView.invalidate()
+        } catch (e: Exception) {
+            // 不回退到默认整词选择，也不把终端留在冻结状态。
+            selectionStartTimeField.setLong(controller, 0L)
+            terminalView.stopTextSelectionMode()
+            setInputPaused.invoke(emulator, false)
+            endGesture()
+            Log.w(TAG, "初始化单字符选区失败", e)
         }
-    }
-
-    private fun revealInitialHandles() {
-        if (!handlesSuppressed) return
-        handles.forEach { it.visibility = View.VISIBLE }
-        handlesSuppressed = false
     }
 
     private fun terminalRowTop(row: Int, baselineOffset: Int): Int =
         (getPointY.invoke(terminalView, row) as Int) + baselineOffset
 
     /**
-     * 长按后把库扩展出来的单词选区收窄为按下的单个字符。
+     * 在任何手柄或工具栏显示之前建立按下的单个字符选区。
      * 中文等宽字符占两格，起点向字符起始吸附，终点向字符之后吸附。
      */
     private fun selectPressedCharacter(): Boolean {
@@ -251,9 +258,6 @@ internal class TerminalSelectionMagnifier private constructor(
         selectionEndRowField.setInt(controller, row)
         selectionStartColField.setInt(controller, start)
         selectionEndColField.setInt(controller, end)
-        renderSelection.invoke(controller)
-        // 选区高亮由 TerminalView.onDraw 读取，需主动重绘才会收窄到单字符。
-        terminalView.invalidate()
         return true
     }
 
@@ -416,26 +420,8 @@ internal class TerminalSelectionMagnifier private constructor(
             return
         }
 
-        val lens = magnifier?.takeIf { it.width == width && it.height == height }
-            ?: Magnifier.Builder(terminalView)
-                .setSize(width, height)
-                .setInitialZoom(ZOOM)
-                .setCornerRadius(height / 2f)
-                .setElevation(ELEVATION_DP * density)
-                .setOverlay(contentOverlay)
-                .setSourceBounds(
-                    Magnifier.SOURCE_BOUND_MAX_VISIBLE,
-                    Magnifier.SOURCE_BOUND_MAX_IN_SURFACE,
-                    Magnifier.SOURCE_BOUND_MAX_VISIBLE,
-                    Magnifier.SOURCE_BOUND_MAX_IN_SURFACE
-                )
-                // 保留指定的纵向位置，避免系统把镜面下移到选中行上。
-                .setClippingEnabled(false)
-                .build()
-                .also {
-                    hideMagnifier()
-                    magnifier = it
-                }
+        val lens = magnifier ?: TerminalSelectionLens(terminalView, ELEVATION_DP * density)
+            .also { magnifier = it }
 
         fun clampCenter(x: Float, size: Int): Float =
             x.coerceIn(
@@ -443,102 +429,14 @@ internal class TerminalSelectionMagnifier private constructor(
                 (visibleRect.right - (size - size / 2)).toFloat()
             )
 
-        val placement = LensPlacement(
-            clampCenter(contentCenterX, lens.sourceWidth),
-            rowTop + lineHeight / 2f,
-            clampCenter(contentCenterX, width),
-            windowTop + height / 2f
+        lens.show(
+            width, height, contentStartX, contentEndX, rowTop, lineHeight, ZOOM,
+            clampCenter(contentCenterX, width), windowTop, terminalView.colorScheme.background
         )
-        if (placement == lastPlacement && lens.position != null) {
-            // 滚回历史时，屏幕坐标不变也可能已换成另一行内容。
-            lens.update()
-        } else {
-            lens.show(placement.sourceX, placement.sourceY, placement.windowX, placement.windowY)
-            lastPlacement = placement
-        }
-        lens.sourcePosition?.let { sourcePosition ->
-            terminalView.getLocationInWindow(windowLocation)
-            // 使用系统实际采样位置；边缘夹取后仍只露出中央的选中行。
-            val scaleX = width.toFloat() / lens.sourceWidth
-            val scaleY = height.toFloat() / lens.sourceHeight
-            val rowOffset = rowTop + windowLocation[1] - sourcePosition.y
-            val contentLeft = contentStartX + windowLocation[0] - sourcePosition.x
-            val contentRight = contentEndX + windowLocation[0] - sourcePosition.x
-            contentOverlay.setContent(
-                ceil(contentLeft * scaleX),
-                floor(contentRight * scaleX),
-                ceil(rowOffset * scaleY),
-                floor((rowOffset + lineHeight) * scaleY),
-                terminalView.colorScheme.background
-            )
-        }
     }
-
-    /** 只露出中央的选中行，其余区域绘制终端背景作为留白和半圆端头。 */
-    private class ContentMaskOverlay : Drawable() {
-        private val paint = Paint()
-        private var contentLeft = 0f
-        private var contentRight = 0f
-        private var rowTop = 0f
-        private var rowBottom = 0f
-
-        fun setContent(left: Float, right: Float, top: Float, bottom: Float, background: Int) {
-            if (contentLeft == left && contentRight == right &&
-                rowTop == top && rowBottom == bottom && paint.color == background
-            ) return
-            contentLeft = left
-            contentRight = right
-            rowTop = top
-            rowBottom = bottom
-            paint.color = background
-            invalidateSelf()
-        }
-
-        override fun draw(canvas: Canvas) {
-            val width = bounds.width().toFloat()
-            val height = bounds.height().toFloat()
-            val left = contentLeft.coerceIn(0f, width) + bounds.left
-            val right = contentRight.coerceIn(0f, width) + bounds.left
-            val top = rowTop.coerceIn(0f, height) + bounds.top
-            val bottom = rowBottom.coerceIn(0f, height) + bounds.top
-            canvas.drawRect(
-                bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), top, paint
-            )
-            canvas.drawRect(
-                bounds.left.toFloat(), bottom, bounds.right.toFloat(), bounds.bottom.toFloat(), paint
-            )
-            if (left > bounds.left) {
-                canvas.drawRect(bounds.left.toFloat(), top, left, bottom, paint)
-            }
-            if (right < bounds.right) {
-                canvas.drawRect(right, top, bounds.right.toFloat(), bottom, paint)
-            }
-        }
-
-        override fun setAlpha(alpha: Int) {
-            paint.alpha = alpha
-            invalidateSelf()
-        }
-
-        override fun setColorFilter(colorFilter: ColorFilter?) {
-            paint.colorFilter = colorFilter
-            invalidateSelf()
-        }
-
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity() = PixelFormat.TRANSLUCENT
-    }
-
-    private data class LensPlacement(
-        val sourceX: Float,
-        val sourceY: Float,
-        val windowX: Float,
-        val windowY: Float
-    )
 
     private fun hideMagnifier() {
         magnifier?.dismiss()
-        lastPlacement = null
     }
 
     private fun endGesture() {
@@ -548,14 +446,14 @@ internal class TerminalSelectionMagnifier private constructor(
         }
         observedTree = null
         draggedEndpoint = null
-        selectionAdjusted = false
-        if (!isSelectingText()) revealInitialHandles()
         hideMagnifier()
     }
 
     fun dispose() {
         endGesture()
-        revealInitialHandles()
+        if (gestureListenerField.get(recognizer) === gestureListener) {
+            gestureListenerField.set(recognizer, originalGestureListener)
+        }
         terminalView.setOnTouchListener(null)
         terminalView.removeOnAttachStateChangeListener(detachListener)
         handles.forEach { handle ->
