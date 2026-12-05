@@ -91,11 +91,6 @@ internal class TerminalSelectionMagnifier private constructor(
         if (observedTree == null) return@Runnable
         try {
             if (isSelectingText()) {
-                // 库默认把长按位置扩展成单词；这里只保留按下的那个字符。
-                if (!selectionAdjusted) {
-                    selectionAdjusted = true
-                    selectPressedCharacter()
-                }
                 showSelectionRow()
             } else {
                 hideMagnifier()
@@ -107,10 +102,21 @@ internal class TerminalSelectionMagnifier private constructor(
     }
 
     private val drawListener = ViewTreeObserver.OnPreDrawListener {
-        // 等选区这帧提交后再取像素，避免拖动时采到上一帧的终端画面。
-        observedTree?.let { tree ->
-            tree.unregisterFrameCommitCallback(refreshMagnifier)
-            tree.registerFrameCommitCallback(refreshMagnifier)
+        try {
+            // 库会先扩展成单词，必须在首次绘制前收窄，避免整行高亮闪一下。
+            // 拖动手柄时沿用已有选区，不能再重置到最初按下的字符。
+            if (draggedEndpoint == null && !selectionAdjusted && isSelectingText()) {
+                selectPressedCharacter()
+                selectionAdjusted = true
+            }
+            // 等修正后的选区提交后再取像素，避免放大镜采到上一帧。
+            observedTree?.let { tree ->
+                tree.unregisterFrameCommitCallback(refreshMagnifier)
+                tree.registerFrameCommitCallback(refreshMagnifier)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "绘制前修正终端选区失败", e)
+            endGesture()
         }
         true
     }
