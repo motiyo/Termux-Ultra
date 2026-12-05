@@ -323,21 +323,25 @@ internal class TerminalSelectionMagnifier private constructor(
             return
         }
         val targetColumn = centerColumn.coerceIn(0.5f, columns - 0.5f)
+        val targetStartCol =
+            snapToColumn.invoke(screen, framedRow, targetColumn.toInt(), snapStart) as Int
 
         // 取景从字符边界开始和结束，避免左右两端出现半个汉字。
         var contentStartCol = 0
         var contentEndCol = 0
         var contentFits = false
         for (span in preferredColumns downTo 1) {
-            val centeredStart = (targetColumn - span / 2f).roundToInt()
+            // 四字取景时，目标字符前保留两格（一个汉字），使其位于第 2 个位置。
+            // 从字符起点计算，按在同一汉字的前半格或后半格都保持相同位置。
+            val preferredStart = (targetStartCol - span / 4)
                 .coerceIn(0, (columns - span).coerceAtLeast(0))
             // 宽字符吸附边界时会改变窗口的一格；尝试附近起点，避免目标字被排除，
-            // 同时保持字符边界且优先采用最接近居中的窗口。
+            // 同时保持字符边界且优先采用最接近目标位置的窗口。
             for (shift in 0..MAX_ALIGNMENT_SHIFT * 2) {
                 val offset = if (shift == 0) 0
                 else if (shift % 2 == 1) -(shift + 1) / 2
                 else shift / 2
-                val candidateStart = centeredStart + offset
+                val candidateStart = preferredStart + offset
                 if (candidateStart !in 0..(columns - span).coerceAtLeast(0)) continue
 
                 val startCol = snapToColumn.invoke(screen, framedRow, candidateStart, snapStart) as Int
