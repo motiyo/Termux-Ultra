@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -147,10 +148,11 @@ class TerminalSelectionMagnifierTest {
             }
         }
         source.layout(0, 0, 120, 120)
+        val sourceRow = Bitmap.createBitmap(48, 20, Bitmap.Config.ARGB_8888)
         for (width in listOf(97, 98)) {
             for (height in listOf(39, 40)) {
                 val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.35f, Color.BLACK)
+                drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.35f, Color.BLACK, sourceRow)
                 for (x in 0 until width) {
                     assertEquals(Color.BLACK, frame.getPixel(x, 0))
                     assertEquals(Color.BLACK, frame.getPixel(x, height - 1))
@@ -168,6 +170,34 @@ class TerminalSelectionMagnifierTest {
                 frame.recycle()
             }
         }
+        sourceRow.recycle()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun rowIsDrawnAtOriginalScaleAndReusedBitmapDoesNotKeepOldContent() {
+        var color = Color.RED
+        val transform = FloatArray(9)
+        val source = object : View(activity.get()) {
+            @Suppress("DEPRECATION")
+            override fun onDraw(canvas: Canvas) {
+                canvas.getMatrix().getValues(transform)
+                canvas.drawColor(color)
+            }
+        }
+        source.layout(0, 0, 120, 120)
+        val frame = Bitmap.createBitmap(98, 40, Bitmap.Config.ARGB_8888)
+        val sourceRow = Bitmap.createBitmap(48, 20, Bitmap.Config.ARGB_8888)
+        for (newColor in listOf(Color.RED, Color.GREEN)) {
+            color = newColor
+            drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.35f, Color.BLACK, sourceRow)
+            assertEquals(1f, transform[Matrix.MSCALE_X], 0f)
+            assertEquals(1f, transform[Matrix.MSCALE_Y], 0f)
+            assertEquals(newColor, frame.getPixel(frame.width / 2, frame.height / 2))
+            assertEquals(Color.BLACK, frame.getPixel(0, 0))
+        }
+        sourceRow.recycle()
+        frame.recycle()
     }
 
     private fun stopSelection() {
