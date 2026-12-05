@@ -1,203 +1,262 @@
 package com.termux.app.terminal.shell
 
+import android.annotation.SuppressLint
+import android.graphics.Rect
+import android.os.Build
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
 import android.widget.Magnifier
 import com.awkoo.libterminal.view.TerminalView
-import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * 终端文字选择放大镜。
- *
- * libterminal 的选择手柄是内部类，App 侧没有公开引用。这里通过反射取出
- * TextSelectionCursorController 的 startHandle / endHandle，给它们挂一个
- * 只观察、不消费的 OnTouchListener，再用系统 [Magnifier] 显示放大镜：
- * 拖动左右手柄时跟随手指，长按选词时也会在系统长按超时后出现。
- *
- * 反射失败只降级为「没有放大镜」，终端本身的触摸/选择逻辑完全不受影响。
- * 当前 proguard 规则整体 keep 了 com.awkoo.libterminal.**，字段不会被重命名。
+ * 从 libterminal 读取选区与渲染度量，放大当前操作的终端行。
+ * libterminal 未公开这些接口，应用的 R8 规则已保留库的字段与方法。
  */
+@SuppressLint("NewApi") // attach() 在 Android 10 及以上创建实例。
 internal class TerminalSelectionMagnifier private constructor(
-    private val terminalView: TerminalView,
-    private val handles: List<View>
+    private val terminalView: TerminalView
 ) {
-    private val density = terminalView.resources.displayMetrics.density
-    private val screenLocation = IntArray(2)
-    private val touchSlop = ViewConfiguration.get(terminalView.context).scaledTouchSlop
-    private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+    private val viewClass = TerminalView::class.java
+    private val controller = viewClass.field("textSelectionCursorController").get(terminalView)!!
+    private val controllerClass = controller.javaClass
+    private val isSelectionActive = controllerClass.getMethod("isActive")
+    private val getSelectors = controllerClass.getMethod("getSelectors", IntArray::class.java)
+    // getPointY 是 Kotlin internal 方法，JVM 方法名带有模块名后缀。
+    private val getPointY = viewClass.methods.single { it.name.substringBefore('$') == "getPointY" }
+    private val rendererField = viewClass.field("renderer")
+    private val lineSpacingField = rendererField.type.getField("fontLineSpacing")
+    private val baselineOffsetField = rendererField.type.getField("baselineOffset")
+    private val fontWidthField = rendererField.type.getField("fontWidth")
+    private val handles = listOf("startHandle", "endHandle").map {
+        controllerClass.field(it).get(controller) as View
+    }
 
-    private val handleTouchListeners = mutableListOf<Pair<View, View.OnTouchListener>>()
-    private val handleAttachListeners = mutableListOf<Pair<View, View.OnAttachStateChangeListener>>()
+    private val density = terminalView.resources.displayMetrics.density
+    private val selection = IntArray(4)
+    private val visibleRect = Rect()
+    private val windowFrame = Rect()
+    private val screenLocation = IntArray(2)
 
     private var magnifier: Magnifier? = null
+    private var lastPlacement: LensPlacement? = null
+    private var observedTree: ViewTreeObserver? = null
+    private var draggedEndpoint: Int? = null
+    private var pressX = 0f
+    private var pressY = 0f
 
-    private var longPressRunnable: Runnable? = null
-    private var longPressMagnifierActive = false
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var lastRawX = 0f
-    private var lastRawY = 0f
-
-    private val terminalTouchListener = View.OnTouchListener { _, event ->
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    lastRawX = downRawX
-                    lastRawY = downRawY
-                    longPressMagnifierActive = false
-                    scheduleLongPressMagnifier()
-                }
+    private val refreshMagnifier = Runnable {
+        if (observedTree == null) return@Runnable
+        try {
+            if (isSelectingText()) {
+                showSelectionRow()
+            } else {
+                hideMagnifier()
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "读取终端选区或显示放大镜失败", e)
+            endGesture()
+        }
+    }
 
-            MotionEvent.ACTION_MOVE -> {
-                if (!event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
-                    return@OnTouchListener false
-                }
-                lastRawX = event.rawX
-                lastRawY = event.rawY
-                if (longPressRunnable != null) {
-                    // 移动超过 touch slop 说明是滚动而不是长按，取消放大镜。
-                    if (abs(lastRawX - downRawX) > touchSlop ||
-                        abs(lastRawY - downRawY) > touchSlop
-                    ) {
-                        cancelLongPressMagnifier()
-                    }
-                } else if (longPressMagnifierActive) {
-                    showAtRaw(lastRawX, lastRawY)
-                }
-            }
+    private val drawListener = ViewTreeObserver.OnPreDrawListener {
+        // 等选区这帧提交后再取像素，避免拖动时采到上一帧的终端画面。
+        observedTree?.let { tree ->
+            tree.unregisterFrameCommitCallback(refreshMagnifier)
+            tree.registerFrameCommitCallback(refreshMagnifier)
+        }
+        true
+    }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                cancelLongPressMagnifier()
-                longPressMagnifierActive = false
-                dismiss()
+    private val detachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+
+        override fun onViewDetachedFromWindow(v: View) {
+            if (v === terminalView || draggedEndpoint?.let { handles[it] === v } == true) {
+                endGesture()
             }
         }
-        false
     }
 
     init {
-        handles.forEach { handle ->
-            val touch = View.OnTouchListener { _, event ->
+        terminalView.addOnAttachStateChangeListener(detachListener)
+        terminalView.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    endGesture()
+                    if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !isSelectingText()) {
+                        pressX = event.x
+                        pressY = event.y
+                        observeSelection()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN ->
+                    endGesture()
+            }
+            false
+        }
+
+        handles.forEachIndexed { index, handle ->
+            handle.addOnAttachStateChangeListener(detachListener)
+            handle.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                        showAtRaw(event.rawX, event.rawY)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dismiss()
+                    MotionEvent.ACTION_DOWN -> {
+                        endGesture()
+                        draggedEndpoint = index
+                        observeSelection()
+                        terminalView.invalidate()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endGesture()
                 }
                 false
             }
-            handle.setOnTouchListener(touch)
-            handleTouchListeners += handle to touch
-
-            val attach = object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = Unit
-                override fun onViewDetachedFromWindow(v: View) = dismiss()
-            }
-            handle.addOnAttachStateChangeListener(attach)
-            handleAttachListeners += handle to attach
         }
-        terminalView.setOnTouchListener(terminalTouchListener)
     }
 
-    private fun scheduleLongPressMagnifier() {
-        cancelLongPressMagnifier()
-        val runnable = Runnable {
-            longPressRunnable = null
-            longPressMagnifierActive = true
-            showAtRaw(lastRawX, lastRawY)
-        }
-        longPressRunnable = runnable
-        terminalView.postDelayed(runnable, longPressTimeout)
+    private fun isSelectingText() = isSelectionActive.invoke(controller) as Boolean
+
+    private fun observeSelection() {
+        val tree = terminalView.viewTreeObserver
+        tree.addOnPreDrawListener(drawListener)
+        observedTree = tree
     }
 
-    private fun cancelLongPressMagnifier() {
-        longPressRunnable?.let { terminalView.removeCallbacks(it) }
-        longPressRunnable = null
-    }
+    private fun terminalRowTop(row: Int, baselineOffset: Int): Int =
+        (getPointY.invoke(terminalView, row) as Int) + baselineOffset
 
-    private fun showAtRaw(rawX: Float, rawY: Float) {
-        val magnifier = ensureMagnifier() ?: return
-        terminalView.getLocationOnScreen(screenLocation)
-        val x = (rawX - screenLocation[0]).coerceIn(0f, terminalView.width.toFloat())
-        val y = (rawY - screenLocation[1]).coerceIn(0f, terminalView.height.toFloat())
-        runCatching { magnifier.show(x, y) }
-    }
+    private fun showSelectionRow() {
+        val renderer = rendererField.get(terminalView)
+        val lineHeight = lineSpacingField.getInt(renderer)
+        val baselineOffset = baselineOffsetField.getInt(renderer)
+        getSelectors.invoke(controller, selection)
 
-    private fun ensureMagnifier(): Magnifier? {
-        magnifier?.let { return it }
-        return runCatching {
-            Magnifier.Builder(terminalView)
-                .setSize(
-                    (MAGNIFIER_WIDTH_DP * density).toInt(),
-                    (MAGNIFIER_HEIGHT_DP * density).toInt()
+        val endpoint = draggedEndpoint
+        val rowTop: Int
+        val sourceX: Float
+        if (endpoint == null) {
+            // 单词跨软折行时，长按取景仍对准最初触到的那一行。
+            val touchedRow = ((pressY - baselineOffset) / lineHeight).toInt()
+            rowTop = (baselineOffset + touchedRow * lineHeight)
+                .coerceIn(
+                    terminalRowTop(selection[0], baselineOffset),
+                    terminalRowTop(selection[1], baselineOffset)
                 )
-                .setCornerRadius(MAGNIFIER_CORNER_RADIUS_DP * density)
-                .setElevation(MAGNIFIER_ELEVATION_DP * density)
-                .setInitialZoom(MAGNIFIER_ZOOM)
+            sourceX = pressX
+        } else {
+            rowTop = terminalRowTop(selection[endpoint], baselineOffset)
+            // 结束手柄在最后一个选中字符的右边界。
+            val column = if (endpoint == 0) selection[2] else selection[3] + 1
+            sourceX = column * fontWidthField.getFloat(renderer)
+        }
+
+        val height = (lineHeight * ZOOM).roundToInt()
+        val windowBottom = rowTop - (ROW_GAP_DP * density).roundToInt()
+        val windowTop = windowBottom - height
+        terminalView.getWindowVisibleDisplayFrame(windowFrame)
+        terminalView.getLocationOnScreen(screenLocation)
+        if (!terminalView.getLocalVisibleRect(visibleRect) ||
+            rowTop < visibleRect.top || rowTop + lineHeight > visibleRect.bottom ||
+            windowTop + screenLocation[1] < windowFrame.top
+        ) {
+            hideMagnifier()
+            return
+        }
+
+        val width = maxOf((WIDTH_DP * density).roundToInt(), height + 1)
+            .coerceAtMost(visibleRect.width())
+        if (width <= height) {
+            hideMagnifier()
+            return
+        }
+
+        val lens = magnifier?.takeIf { it.width == width && it.height == height }
+            ?: Magnifier.Builder(terminalView)
+                .setSize(width, height)
+                .setInitialZoom(ZOOM)
+                .setCornerRadius(height / 2f)
+                .setElevation(ELEVATION_DP * density)
+                // 保留指定的纵向位置，避免系统把镜面下移到选中行上。
+                .setClippingEnabled(false)
                 .build()
-        }.onFailure {
-            Log.w(TAG, "创建放大镜失败", it)
-        }.getOrNull()?.also { magnifier = it }
+                .also {
+                    hideMagnifier()
+                    magnifier = it
+                }
+
+        fun clampCenter(x: Float, width: Int): Float =
+            x.coerceIn(
+                (visibleRect.left + width / 2).toFloat(),
+                (visibleRect.right - (width - width / 2)).toFloat()
+            )
+
+        // 系统取整中心后再减去整数半高，用同样的计算方式覆盖恰好一行。
+        val placement = LensPlacement(
+            clampCenter(sourceX, lens.sourceWidth),
+            (rowTop + lineHeight / 2).toFloat(),
+            clampCenter(sourceX, width),
+            (windowTop + height / 2).toFloat()
+        )
+        if (placement == lastPlacement && lens.position != null) {
+            // 滚回历史时，屏幕坐标不变也可能已换成另一行内容。
+            lens.update()
+        } else {
+            lens.show(placement.sourceX, placement.sourceY, placement.windowX, placement.windowY)
+            lastPlacement = placement
+        }
     }
 
-    private fun dismiss() {
-        runCatching { magnifier?.dismiss() }
+    private data class LensPlacement(
+        val sourceX: Float,
+        val sourceY: Float,
+        val windowX: Float,
+        val windowY: Float
+    )
+
+    private fun hideMagnifier() {
+        magnifier?.dismiss()
+        lastPlacement = null
+    }
+
+    private fun endGesture() {
+        observedTree?.takeIf { it.isAlive }?.let { tree ->
+            tree.removeOnPreDrawListener(drawListener)
+            tree.unregisterFrameCommitCallback(refreshMagnifier)
+        }
+        observedTree = null
+        draggedEndpoint = null
+        hideMagnifier()
     }
 
     fun dispose() {
-        cancelLongPressMagnifier()
-        longPressMagnifierActive = false
+        endGesture()
         terminalView.setOnTouchListener(null)
-        handleTouchListeners.forEach { (view, listener) -> view.setOnTouchListener(null) }
-        handleAttachListeners.forEach { (view, listener) ->
-            view.removeOnAttachStateChangeListener(listener)
+        terminalView.removeOnAttachStateChangeListener(detachListener)
+        handles.forEach { handle ->
+            handle.setOnTouchListener(null)
+            handle.removeOnAttachStateChangeListener(detachListener)
         }
-        handleTouchListeners.clear()
-        handleAttachListeners.clear()
-        dismiss()
         magnifier = null
     }
 
     companion object {
         private const val TAG = "TerminalSelectionMagnifier"
+        private const val WIDTH_DP = 88
+        private const val ROW_GAP_DP = 4
+        private const val ELEVATION_DP = 8f
+        private const val ZOOM = 1.5f
 
-        // 与系统文本放大镜保持一致的尺寸/圆角/放大倍率。
-        private const val MAGNIFIER_WIDTH_DP = 88
-        private const val MAGNIFIER_HEIGHT_DP = 48
-        private const val MAGNIFIER_CORNER_RADIUS_DP = 8f
-        private const val MAGNIFIER_ELEVATION_DP = 8f
-        private const val MAGNIFIER_ZOOM = 1.5f
+        private fun Class<*>.field(name: String) = getDeclaredField(name).apply {
+            isAccessible = true
+        }
 
         fun attach(terminalView: TerminalView): TerminalSelectionMagnifier? {
-            return try {
-                val controllerField = terminalView.javaClass
-                    .getDeclaredField("textSelectionCursorController")
-                controllerField.isAccessible = true
-                val controller = controllerField.get(terminalView)
-
-                val handles = listOf("startHandle", "endHandle").mapNotNull { name ->
-                    runCatching {
-                        val field = controller.javaClass.getDeclaredField(name)
-                        field.isAccessible = true
-                        field.get(controller) as? View
-                    }.getOrNull()
-                }
-
-                if (handles.isEmpty()) {
-                    Log.w(TAG, "未找到 libterminal 选择手柄，放大镜关闭")
-                    null
-                } else {
-                    TerminalSelectionMagnifier(terminalView, handles)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "读取 libterminal 选择手柄失败，放大镜关闭", e)
-                null
-            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+            return runCatching { TerminalSelectionMagnifier(terminalView) }
+                .onFailure { Log.w(TAG, "初始化终端放大镜失败", it) }
+                .getOrNull()
         }
     }
 }
