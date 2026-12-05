@@ -32,8 +32,36 @@ internal class TerminalSelectionMagnifier private constructor(
     private val controllerClass = controller.javaClass
     private val isSelectionActive = controllerClass.getMethod("isActive")
     private val getSelectors = controllerClass.getMethod("getSelectors", IntArray::class.java)
+    private val renderSelection = controllerClass.getMethod("render")
+    private val selectionStartRowField = controllerClass.field("selectionStartRow")
+    private val selectionEndRowField = controllerClass.field("selectionEndRow")
+    private val selectionStartColField = controllerClass.field("selectionStartCol")
+    private val selectionEndColField = controllerClass.field("selectionEndCol")
     // getPointY 是 Kotlin internal 方法，JVM 方法名带有模块名后缀。
     private val getPointY = viewClass.methods.single { it.name.substringBefore('$') == "getPointY" }
+    private val getEmulator = viewClass.methods.single { it.name.startsWith("getEmulator") }
+    // bufferCellAt 返回 value class，JVM 名称还带有类型签名后缀。
+    private val bufferCellAt = viewClass.methods.single { it.name.startsWith("bufferCellAt") }
+    private val emulatorClass = Class.forName("com.awkoo.libterminal.engine.TerminalEmulator")
+    private val emulatorColumnsField = emulatorClass.getField("columns")
+    private val getScreen = emulatorClass.getMethod("getScreen")
+    private val getSelectedText = emulatorClass.getMethod(
+        "getSelectedText",
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!
+    )
+    private val screenClass = Class.forName("com.awkoo.libterminal.engine.buffer.TerminalBuffer")
+    private val snapAlignClass = Class.forName("com.awkoo.libterminal.engine.buffer.SnapAlign")
+    private val snapStart = snapAlignClass.getField("Start").get(null)
+    private val snapEnd = snapAlignClass.getField("End").get(null)
+    private val snapToColumn = screenClass.getMethod(
+        "snapToColumn",
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        snapAlignClass
+    )
     private val rendererField = viewClass.field("renderer")
     private val lineSpacingField = rendererField.type.getField("fontLineSpacing")
     private val baselineOffsetField = rendererField.type.getField("baselineOffset")
@@ -48,12 +76,13 @@ internal class TerminalSelectionMagnifier private constructor(
     private val windowFrame = Rect()
     private val screenLocation = IntArray(2)
     private val windowLocation = IntArray(2)
-    private val paddingOverlay = RowPaddingOverlay()
+    private val contentOverlay = ContentMaskOverlay()
 
     private var magnifier: Magnifier? = null
     private var lastPlacement: LensPlacement? = null
     private var observedTree: ViewTreeObserver? = null
     private var draggedEndpoint: Int? = null
+    private var selectionAdjusted = false
     private var pressX = 0f
     private var pressY = 0f
     private var touchRawY = 0f
@@ -62,6 +91,11 @@ internal class TerminalSelectionMagnifier private constructor(
         if (observedTree == null) return@Runnable
         try {
             if (isSelectingText()) {
+                // 库默认把长按位置扩展成单词；这里只保留按下的那个字符。
+                if (!selectionAdjusted) {
+                    selectionAdjusted = true
+                    selectPressedCharacter()
+                }
                 showSelectionRow()
             } else {
                 hideMagnifier()
@@ -148,36 +182,151 @@ internal class TerminalSelectionMagnifier private constructor(
     private fun terminalRowTop(row: Int, baselineOffset: Int): Int =
         (getPointY.invoke(terminalView, row) as Int) + baselineOffset
 
+    /**
+     * 长按后把库扩展出来的单词选区收窄为按下的单个字符。
+     * 中文等宽字符占两格，起点向字符起始吸附，终点向字符之后吸附。
+     */
+    private fun selectPressedCharacter() {
+        val emulator = getEmulator.invoke(terminalView) ?: return
+        val screen = getScreen.invoke(emulator) ?: return
+        val columns = emulatorColumnsField.getInt(emulator)
+        if (columns <= 0) return
+
+        val packed = bufferCellAt.invoke(terminalView, pressX, pressY) as Long
+        val column = (packed ushr 32).toInt().coerceIn(0, columns - 1)
+        val row = packed.toInt()
+        val start = snapToColumn.invoke(screen, row, column, snapStart) as Int
+        val endExclusive = if (column + 1 >= columns) {
+            columns
+        } else {
+            snapToColumn.invoke(screen, row, column + 1, snapEnd) as Int
+        }
+        val end = (endExclusive - 1).coerceIn(start, columns - 1)
+
+        selectionStartRowField.setInt(controller, row)
+        selectionEndRowField.setInt(controller, row)
+        selectionStartColField.setInt(controller, start)
+        selectionEndColField.setInt(controller, end)
+        renderSelection.invoke(controller)
+        // 选区高亮由 TerminalView.onDraw 读取，需主动重绘才会收窄到单字符。
+        terminalView.invalidate()
+    }
+
+    /** 只含空格的行没有可放大的内容，不显示镜面。 */
+    private fun isRowBlank(row: Int): Boolean {
+        val emulator = getEmulator.invoke(terminalView) ?: return true
+        val columns = emulatorColumnsField.getInt(emulator)
+        if (columns <= 0) return true
+        val text = getSelectedText.invoke(emulator, 0, row, columns - 1, row) as? String
+        return text.isNullOrBlank()
+    }
+
     private fun showSelectionRow() {
         val renderer = rendererField.get(terminalView)
         val lineHeight = lineSpacingField.getInt(renderer)
         val baselineOffset = baselineOffsetField.getInt(renderer)
+        val fontWidth = fontWidthField.getFloat(renderer)
+        if (lineHeight <= 0 || fontWidth <= 0f) {
+            hideMagnifier()
+            return
+        }
         getSelectors.invoke(controller, selection)
 
         val endpoint = draggedEndpoint
+        val framedRow: Int
+        val centerColumn: Float
         val rowTop: Int
-        val sourceX: Float
         if (endpoint == null) {
-            // 单词跨软折行时，长按取景仍对准最初触到的那一行。
-            val touchedRow = ((pressY - baselineOffset) / lineHeight).toInt()
-            rowTop = (baselineOffset + touchedRow * lineHeight)
-                .coerceIn(
-                    terminalRowTop(selection[0], baselineOffset),
-                    terminalRowTop(selection[1], baselineOffset)
-                )
-            sourceX = pressX
+            // 长按取景对准按下的那一行；选区之后跨行也仍以按下行为准。
+            val packed = bufferCellAt.invoke(terminalView, pressX, pressY) as Long
+            val pressedColumn = (packed ushr 32).toInt()
+            val pressedRow = packed.toInt()
+            framedRow = pressedRow.coerceIn(selection[0], selection[1])
+            rowTop = terminalRowTop(framedRow, baselineOffset)
+            centerColumn = pressedColumn + 0.5f
         } else {
-            rowTop = terminalRowTop(selection[endpoint], baselineOffset)
-            // 结束手柄在最后一个选中字符的右边界。
-            val column = if (endpoint == 0) selection[2] else selection[3] + 1
-            sourceX = column * fontWidthField.getFloat(renderer)
+            framedRow = selection[endpoint]
+            rowTop = terminalRowTop(framedRow, baselineOffset)
+            centerColumn = (if (endpoint == 0) selection[2] else selection[3]) + 0.5f
+        }
+
+        if (isRowBlank(framedRow)) {
+            hideMagnifier()
+            return
+        }
+
+        terminalView.getWindowVisibleDisplayFrame(windowFrame)
+        terminalView.getLocationOnScreen(screenLocation)
+        if (!terminalView.getLocalVisibleRect(visibleRect) ||
+            rowTop < visibleRect.top || rowTop + lineHeight > visibleRect.bottom
+        ) {
+            hideMagnifier()
+            return
         }
 
         // 留白是镜面内的背景，不能把相邻行也当成可见取景内容。
         val sourcePadding = (CONTENT_PADDING_DP * density / ZOOM).roundToInt().coerceAtLeast(1)
         val height = ((lineHeight + sourcePadding * 2) * ZOOM).roundToInt()
-        terminalView.getWindowVisibleDisplayFrame(windowFrame)
-        terminalView.getLocationOnScreen(screenLocation)
+        // 半圆端头会占掉镜面左右各半个高度，文字区必须完整落在中间。
+        val maxContentWidth = (visibleRect.width() - height) / ZOOM
+        if (maxContentWidth <= fontWidth) {
+            hideMagnifier()
+            return
+        }
+        val maxColumns = floor(maxContentWidth / fontWidth).toInt().coerceAtLeast(1)
+        val preferredColumns = minOf(CONTENT_COLUMNS, maxColumns)
+
+        val emulator = getEmulator.invoke(terminalView) ?: run {
+            hideMagnifier()
+            return
+        }
+        val screen = getScreen.invoke(emulator) ?: run {
+            hideMagnifier()
+            return
+        }
+        val columns = emulatorColumnsField.getInt(emulator)
+        if (columns <= 0) {
+            hideMagnifier()
+            return
+        }
+
+        // 取景从字符边界开始和结束，避免左右两端出现半个汉字。
+        var contentStartCol = 0
+        var contentEndCol = 0
+        var contentFits = false
+        for (span in preferredColumns downTo 1) {
+            val desiredStart = (centerColumn - span / 2f).roundToInt()
+                .coerceIn(0, (columns - 1).coerceAtLeast(0))
+            val desiredEnd = (desiredStart + span).coerceAtMost(columns)
+            val startCol = snapToColumn.invoke(screen, framedRow, desiredStart, snapStart) as Int
+            val endCol = if (desiredEnd >= columns) {
+                columns
+            } else {
+                snapToColumn.invoke(screen, framedRow, desiredEnd, snapEnd) as Int
+            }
+            val candidateWidth = ((endCol - startCol) * fontWidth * ZOOM).roundToInt() + height
+            if (candidateWidth <= visibleRect.width()) {
+                contentStartCol = startCol
+                contentEndCol = endCol
+                contentFits = true
+                break
+            }
+        }
+        if (!contentFits) {
+            hideMagnifier()
+            return
+        }
+
+        val contentStartX = contentStartCol * fontWidth
+        val contentEndX = contentEndCol * fontWidth
+        val contentCenterX = (contentStartX + contentEndX) / 2f
+        val contentWidth = (contentEndX - contentStartX).coerceAtLeast(fontWidth)
+        val width = minOf((contentWidth * ZOOM).roundToInt() + height, visibleRect.width())
+        if (width <= height) {
+            hideMagnifier()
+            return
+        }
+
         // 手柄在文字下方，触点还会偏离手柄尖端；只留行间距不足以避开手指。
         // 取景仍对准选中行，镜面底边同时避开选中行和当前触点。
         val windowBottom = minOf(
@@ -185,17 +334,7 @@ internal class TerminalSelectionMagnifier private constructor(
             (touchRawY - screenLocation[1] - FINGER_CLEARANCE_DP * density).roundToInt()
         )
         val windowTop = windowBottom - height
-        if (!terminalView.getLocalVisibleRect(visibleRect) ||
-            rowTop < visibleRect.top || rowTop + lineHeight > visibleRect.bottom ||
-            windowTop + screenLocation[1] < windowFrame.top
-        ) {
-            hideMagnifier()
-            return
-        }
-
-        val width = maxOf((WIDTH_DP * density).roundToInt(), height + 1)
-            .coerceAtMost(visibleRect.width())
-        if (width <= height) {
+        if (windowTop + screenLocation[1] < windowFrame.top) {
             hideMagnifier()
             return
         }
@@ -206,7 +345,7 @@ internal class TerminalSelectionMagnifier private constructor(
                 .setInitialZoom(ZOOM)
                 .setCornerRadius(height / 2f)
                 .setElevation(ELEVATION_DP * density)
-                .setOverlay(paddingOverlay)
+                .setOverlay(contentOverlay)
                 .setSourceBounds(
                     Magnifier.SOURCE_BOUND_MAX_VISIBLE,
                     Magnifier.SOURCE_BOUND_MAX_IN_SURFACE,
@@ -221,18 +360,17 @@ internal class TerminalSelectionMagnifier private constructor(
                     magnifier = it
                 }
 
-        fun clampCenter(x: Float, width: Int): Float =
+        fun clampCenter(x: Float, size: Int): Float =
             x.coerceIn(
-                (visibleRect.left + width / 2).toFloat(),
-                (visibleRect.right - (width - width / 2)).toFloat()
+                (visibleRect.left + size / 2).toFloat(),
+                (visibleRect.right - (size - size / 2)).toFloat()
             )
 
-        // 额外采样区域由不透明背景遮住，只让选中行穿过中央的透明区域。
         val placement = LensPlacement(
-            clampCenter(sourceX, lens.sourceWidth),
-            (rowTop - sourcePadding + lens.sourceHeight / 2).toFloat(),
-            clampCenter(sourceX, width),
-            (windowTop + height / 2).toFloat()
+            clampCenter(contentCenterX, lens.sourceWidth),
+            rowTop + lineHeight / 2f,
+            clampCenter(contentCenterX, width),
+            windowTop + height / 2f
         )
         if (placement == lastPlacement && lens.position != null) {
             // 滚回历史时，屏幕坐标不变也可能已换成另一行内容。
@@ -243,25 +381,36 @@ internal class TerminalSelectionMagnifier private constructor(
         }
         lens.sourcePosition?.let { sourcePosition ->
             terminalView.getLocationInWindow(windowLocation)
-            // 使用系统实际采样位置，边缘发生夹取时也不露出上下相邻行。
+            // 使用系统实际采样位置；边缘夹取后仍只露出中央的选中行。
+            val scaleX = width.toFloat() / lens.sourceWidth
+            val scaleY = height.toFloat() / lens.sourceHeight
             val rowOffset = rowTop + windowLocation[1] - sourcePosition.y
-            val scale = height.toFloat() / lens.sourceHeight
-            paddingOverlay.setRow(
-                ceil(rowOffset * scale),
-                floor((rowOffset + lineHeight) * scale),
+            val contentLeft = contentStartX + windowLocation[0] - sourcePosition.x
+            val contentRight = contentEndX + windowLocation[0] - sourcePosition.x
+            contentOverlay.setContent(
+                ceil(contentLeft * scaleX),
+                floor(contentRight * scaleX),
+                ceil(rowOffset * scaleY),
+                floor((rowOffset + lineHeight) * scaleY),
                 terminalView.colorScheme.background
             )
         }
     }
 
-    /** 中央透明以显示放大的终端行，上下绘制终端背景作为留白。 */
-    private class RowPaddingOverlay : Drawable() {
+    /** 只露出中央的选中行，其余区域绘制终端背景作为留白和半圆端头。 */
+    private class ContentMaskOverlay : Drawable() {
         private val paint = Paint()
+        private var contentLeft = 0f
+        private var contentRight = 0f
         private var rowTop = 0f
         private var rowBottom = 0f
 
-        fun setRow(top: Float, bottom: Float, background: Int) {
-            if (rowTop == top && rowBottom == bottom && paint.color == background) return
+        fun setContent(left: Float, right: Float, top: Float, bottom: Float, background: Int) {
+            if (contentLeft == left && contentRight == right &&
+                rowTop == top && rowBottom == bottom && paint.color == background
+            ) return
+            contentLeft = left
+            contentRight = right
             rowTop = top
             rowBottom = bottom
             paint.color = background
@@ -269,14 +418,24 @@ internal class TerminalSelectionMagnifier private constructor(
         }
 
         override fun draw(canvas: Canvas) {
-            val top = rowTop.coerceIn(0f, bounds.height().toFloat()) + bounds.top
-            val bottom = rowBottom.coerceIn(0f, bounds.height().toFloat()) + bounds.top
+            val width = bounds.width().toFloat()
+            val height = bounds.height().toFloat()
+            val left = contentLeft.coerceIn(0f, width) + bounds.left
+            val right = contentRight.coerceIn(0f, width) + bounds.left
+            val top = rowTop.coerceIn(0f, height) + bounds.top
+            val bottom = rowBottom.coerceIn(0f, height) + bounds.top
             canvas.drawRect(
                 bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), top, paint
             )
             canvas.drawRect(
                 bounds.left.toFloat(), bottom, bounds.right.toFloat(), bounds.bottom.toFloat(), paint
             )
+            if (left > bounds.left) {
+                canvas.drawRect(bounds.left.toFloat(), top, left, bottom, paint)
+            }
+            if (right < bounds.right) {
+                canvas.drawRect(right, top, bounds.right.toFloat(), bottom, paint)
+            }
         }
 
         override fun setAlpha(alpha: Int) {
@@ -312,6 +471,7 @@ internal class TerminalSelectionMagnifier private constructor(
         }
         observedTree = null
         draggedEndpoint = null
+        selectionAdjusted = false
         hideMagnifier()
     }
 
@@ -328,7 +488,8 @@ internal class TerminalSelectionMagnifier private constructor(
 
     companion object {
         private const val TAG = "TerminalSelectionMagnifier"
-        private const val WIDTH_DP = 88
+        // 约 5 个全角汉字（每字占两格）。
+        private const val CONTENT_COLUMNS = 10
         private const val ROW_GAP_DP = 4
         private const val CONTENT_PADDING_DP = 4
         private const val FINGER_CLEARANCE_DP = 48
