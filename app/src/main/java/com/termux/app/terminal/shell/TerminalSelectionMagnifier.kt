@@ -1,7 +1,12 @@
 package com.termux.app.terminal.shell
 
 import android.annotation.SuppressLint
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.Log
 import android.view.InputDevice
@@ -10,6 +15,8 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.Magnifier
 import com.awkoo.libterminal.view.TerminalView
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -40,6 +47,8 @@ internal class TerminalSelectionMagnifier private constructor(
     private val visibleRect = Rect()
     private val windowFrame = Rect()
     private val screenLocation = IntArray(2)
+    private val windowLocation = IntArray(2)
+    private val paddingOverlay = RowPaddingOverlay()
 
     private var magnifier: Magnifier? = null
     private var lastPlacement: LensPlacement? = null
@@ -164,7 +173,9 @@ internal class TerminalSelectionMagnifier private constructor(
             sourceX = column * fontWidthField.getFloat(renderer)
         }
 
-        val height = (lineHeight * ZOOM).roundToInt()
+        // 留白是镜面内的背景，不能把相邻行也当成可见取景内容。
+        val sourcePadding = (CONTENT_PADDING_DP * density / ZOOM).roundToInt().coerceAtLeast(1)
+        val height = ((lineHeight + sourcePadding * 2) * ZOOM).roundToInt()
         terminalView.getWindowVisibleDisplayFrame(windowFrame)
         terminalView.getLocationOnScreen(screenLocation)
         // 手柄在文字下方，触点还会偏离手柄尖端；只留行间距不足以避开手指。
@@ -195,6 +206,13 @@ internal class TerminalSelectionMagnifier private constructor(
                 .setInitialZoom(ZOOM)
                 .setCornerRadius(height / 2f)
                 .setElevation(ELEVATION_DP * density)
+                .setOverlay(paddingOverlay)
+                .setSourceBounds(
+                    Magnifier.SOURCE_BOUND_MAX_VISIBLE,
+                    Magnifier.SOURCE_BOUND_MAX_IN_SURFACE,
+                    Magnifier.SOURCE_BOUND_MAX_VISIBLE,
+                    Magnifier.SOURCE_BOUND_MAX_IN_SURFACE
+                )
                 // 保留指定的纵向位置，避免系统把镜面下移到选中行上。
                 .setClippingEnabled(false)
                 .build()
@@ -209,10 +227,10 @@ internal class TerminalSelectionMagnifier private constructor(
                 (visibleRect.right - (width - width / 2)).toFloat()
             )
 
-        // 系统取整中心后再减去整数半高，用同样的计算方式覆盖恰好一行。
+        // 额外采样区域由不透明背景遮住，只让选中行穿过中央的透明区域。
         val placement = LensPlacement(
             clampCenter(sourceX, lens.sourceWidth),
-            (rowTop + lineHeight / 2).toFloat(),
+            (rowTop - sourcePadding + lens.sourceHeight / 2).toFloat(),
             clampCenter(sourceX, width),
             (windowTop + height / 2).toFloat()
         )
@@ -223,6 +241,56 @@ internal class TerminalSelectionMagnifier private constructor(
             lens.show(placement.sourceX, placement.sourceY, placement.windowX, placement.windowY)
             lastPlacement = placement
         }
+        lens.sourcePosition?.let { sourcePosition ->
+            terminalView.getLocationInWindow(windowLocation)
+            // 使用系统实际采样位置，边缘发生夹取时也不露出上下相邻行。
+            val rowOffset = rowTop + windowLocation[1] - sourcePosition.y
+            val scale = height.toFloat() / lens.sourceHeight
+            paddingOverlay.setRow(
+                ceil(rowOffset * scale),
+                floor((rowOffset + lineHeight) * scale),
+                terminalView.colorScheme.background
+            )
+        }
+    }
+
+    /** 中央透明以显示放大的终端行，上下绘制终端背景作为留白。 */
+    private class RowPaddingOverlay : Drawable() {
+        private val paint = Paint()
+        private var rowTop = 0f
+        private var rowBottom = 0f
+
+        fun setRow(top: Float, bottom: Float, background: Int) {
+            if (rowTop == top && rowBottom == bottom && paint.color == background) return
+            rowTop = top
+            rowBottom = bottom
+            paint.color = background
+            invalidateSelf()
+        }
+
+        override fun draw(canvas: Canvas) {
+            val top = rowTop.coerceIn(0f, bounds.height().toFloat()) + bounds.top
+            val bottom = rowBottom.coerceIn(0f, bounds.height().toFloat()) + bounds.top
+            canvas.drawRect(
+                bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), top, paint
+            )
+            canvas.drawRect(
+                bounds.left.toFloat(), bottom, bounds.right.toFloat(), bounds.bottom.toFloat(), paint
+            )
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
     private data class LensPlacement(
@@ -262,6 +330,7 @@ internal class TerminalSelectionMagnifier private constructor(
         private const val TAG = "TerminalSelectionMagnifier"
         private const val WIDTH_DP = 88
         private const val ROW_GAP_DP = 4
+        private const val CONTENT_PADDING_DP = 4
         private const val FINGER_CLEARANCE_DP = 48
         private const val ELEVATION_DP = 8f
         private const val ZOOM = 1.5f
