@@ -18,6 +18,7 @@ import com.awkoo.libterminal.view.TerminalView
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 从 libterminal 读取选区与渲染度量，放大当前操作的终端行。
@@ -291,8 +292,16 @@ internal class TerminalSelectionMagnifier private constructor(
         // 留白是镜面内的背景，不能把相邻行也当成可见取景内容。
         val sourcePadding = (CONTENT_PADDING_DP * density / ZOOM).roundToInt().coerceAtLeast(1)
         val height = ((lineHeight + sourcePadding * 2) * ZOOM).roundToInt()
-        // 半圆端头会占掉镜面左右各半个高度，文字区必须完整落在中间。
-        val maxContentWidth = (visibleRect.width() - height) / ZOOM
+        // 文字可进入半圆端头的中部；按文字区上下角计算最小安全边距，
+        // 不再留出整个半径的空白。额外预留 2px，覆盖采样中心和缩放取整。
+        val radius = height / 2f
+        val halfContentHeight = lineHeight * ZOOM / 2f + 1f
+        val sidePadding = ceil(
+            radius - sqrt((radius * radius - halfContentHeight * halfContentHeight).coerceAtLeast(0f)) +
+                SIDE_PADDING_DP * density + 2f
+        ).toInt().coerceAtMost(ceil(radius).toInt())
+        val horizontalPadding = sidePadding * 2
+        val maxContentWidth = (visibleRect.width() - horizontalPadding) / ZOOM
         if (maxContentWidth <= fontWidth) {
             hideMagnifier()
             return
@@ -313,28 +322,43 @@ internal class TerminalSelectionMagnifier private constructor(
             hideMagnifier()
             return
         }
+        val targetColumn = centerColumn.coerceIn(0.5f, columns - 0.5f)
 
         // 取景从字符边界开始和结束，避免左右两端出现半个汉字。
         var contentStartCol = 0
         var contentEndCol = 0
         var contentFits = false
         for (span in preferredColumns downTo 1) {
-            val desiredStart = (centerColumn - span / 2f).roundToInt()
-                .coerceIn(0, (columns - 1).coerceAtLeast(0))
-            val desiredEnd = (desiredStart + span).coerceAtMost(columns)
-            val startCol = snapToColumn.invoke(screen, framedRow, desiredStart, snapStart) as Int
-            val endCol = if (desiredEnd >= columns) {
-                columns
-            } else {
-                snapToColumn.invoke(screen, framedRow, desiredEnd, snapEnd) as Int
+            val centeredStart = (targetColumn - span / 2f).roundToInt()
+                .coerceIn(0, (columns - span).coerceAtLeast(0))
+            // 宽字符吸附边界时会改变窗口的一格；尝试附近起点，避免目标字被排除，
+            // 同时保持字符边界且优先采用最接近居中的窗口。
+            for (shift in 0..MAX_ALIGNMENT_SHIFT * 2) {
+                val offset = if (shift == 0) 0
+                else if (shift % 2 == 1) -(shift + 1) / 2
+                else shift / 2
+                val candidateStart = centeredStart + offset
+                if (candidateStart !in 0..(columns - span).coerceAtLeast(0)) continue
+
+                val startCol = snapToColumn.invoke(screen, framedRow, candidateStart, snapStart) as Int
+                val desiredEnd = (startCol + span).coerceAtMost(columns)
+                // 终点向内对齐，避免 8 格取景向两侧扩展后又显示成 5 个汉字。
+                val endCol = if (desiredEnd >= columns) {
+                    columns
+                } else {
+                    snapToColumn.invoke(screen, framedRow, desiredEnd, snapStart) as Int
+                }
+                if (endCol <= startCol || targetColumn < startCol || targetColumn >= endCol) continue
+                val candidateWidth =
+                    ((endCol - startCol) * fontWidth * ZOOM).roundToInt() + horizontalPadding
+                if (candidateWidth <= visibleRect.width()) {
+                    contentStartCol = startCol
+                    contentEndCol = endCol
+                    contentFits = true
+                    break
+                }
             }
-            val candidateWidth = ((endCol - startCol) * fontWidth * ZOOM).roundToInt() + height
-            if (candidateWidth <= visibleRect.width()) {
-                contentStartCol = startCol
-                contentEndCol = endCol
-                contentFits = true
-                break
-            }
+            if (contentFits) break
         }
         if (!contentFits) {
             hideMagnifier()
@@ -345,7 +369,7 @@ internal class TerminalSelectionMagnifier private constructor(
         val contentEndX = contentEndCol * fontWidth
         val contentCenterX = (contentStartX + contentEndX) / 2f
         val contentWidth = (contentEndX - contentStartX).coerceAtLeast(fontWidth)
-        val width = minOf((contentWidth * ZOOM).roundToInt() + height, visibleRect.width())
+        val width = minOf((contentWidth * ZOOM).roundToInt() + horizontalPadding, visibleRect.width())
         if (width <= height) {
             hideMagnifier()
             return
@@ -514,10 +538,12 @@ internal class TerminalSelectionMagnifier private constructor(
 
     companion object {
         private const val TAG = "TerminalSelectionMagnifier"
-        // 约 5 个全角汉字（每字占两格）。
-        private const val CONTENT_COLUMNS = 10
+        // 最多 4 个全角汉字（每字占两格），中英文混排时也不截断字符。
+        private const val CONTENT_COLUMNS = 8
+        private const val MAX_ALIGNMENT_SHIFT = 2
         private const val ROW_GAP_DP = 4
         private const val CONTENT_PADDING_DP = 4
+        private const val SIDE_PADDING_DP = 1
         private const val FINGER_CLEARANCE_DP = 48
         private const val ELEVATION_DP = 8f
         private const val ZOOM = 1.5f
