@@ -8,10 +8,13 @@ import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
+import android.widget.Scroller
 import com.awkoo.libterminal.view.TerminalView
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -40,6 +43,8 @@ internal class TerminalSelectionMagnifier private constructor(
     private val selectionEndColField = controllerClass.field("selectionEndCol")
     // getPointY 是 Kotlin internal 方法，JVM 方法名带有模块名后缀。
     private val getPointY = viewClass.methods.single { it.name.substringBefore('$') == "getPointY" }
+    private val scrollbackBy = viewClass.methods.single { it.name.substringBefore('$') == "scrollbackBy" }
+    private val getTopRow = viewClass.methods.single { it.name.substringBefore('$') == "getTopRow" }
     private val getEmulator = viewClass.methods.single { it.name.startsWith("getEmulator") }
     // bufferCellAt 返回 value class，JVM 名称还带有类型签名后缀。
     private val bufferCellAt = viewClass.methods.single { it.name.startsWith("bufferCellAt") }
@@ -48,6 +53,7 @@ internal class TerminalSelectionMagnifier private constructor(
     private val getScreen = emulatorClass.getMethod("getScreen")
     private val setInputPaused = emulatorClass.getMethod("setInputPaused", Boolean::class.javaPrimitiveType!!)
     private val screenClass = Class.forName("com.awkoo.libterminal.engine.buffer.TerminalBuffer")
+    private val getHistoryRows = screenClass.getMethod("getActiveTranscriptRows")
     private val snapAlignClass = Class.forName("com.awkoo.libterminal.engine.buffer.SnapAlign")
     private val snapStart = snapAlignClass.getField("Start").get(null)
     private val snapEnd = snapAlignClass.getField("End").get(null)
@@ -73,12 +79,30 @@ internal class TerminalSelectionMagnifier private constructor(
     private val recognizer = touchHandler.javaClass.getMethod("getGestureRecognizer").invoke(touchHandler)!!
     private val gestureListenerField = recognizer.javaClass.field("listener")
     private val originalGestureListener = gestureListenerField.get(recognizer)!!
+    private val scrolledWithFingerField = originalGestureListener.javaClass.field("scrolledWithFinger")
+    private val libraryScroller = touchHandler.javaClass.getMethod("getScroller").invoke(touchHandler) as Scroller
     private val isScaling = recognizer.javaClass.getMethod("isInProgress")
     private val gestureListener = Proxy.newProxyInstance(
         originalGestureListener.javaClass.classLoader,
         arrayOf(gestureListenerField.type)
     ) { _, method, args ->
-        if (method.name == "onLongPress") {
+        if (method.name == "onScroll" && isSelectingText() &&
+            (args!![0] as MotionEvent).isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+        ) {
+            // 选择期间只滚动本地历史，不向开启鼠标追踪的终端程序发送滚轮事件。
+            // 长按尚未抬手的移动由触摸监听器处理，避免重复累计距离。
+            if (!longPressPendingScroll && (args[0] as MotionEvent).pointerCount == 1 &&
+                !(isScaling.invoke(recognizer) as Boolean)
+            ) scrollSelectionBy(args[2] as Float)
+            true
+        } else if (method.name == "onFling" && isSelectingText() &&
+            (args!![0] as MotionEvent).isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+        ) {
+            if ((args[0] as MotionEvent).pointerCount == 1 &&
+                !(isScaling.invoke(recognizer) as Boolean)
+            ) flingSelection(args[2] as Float)
+            true
+        } else if (method.name == "onLongPress") {
             // 在长按回调内直接建立单字选区，不调用库会扩展整词的 show()。
             // 不依赖下一帧或 ACTION_UP/CANCEL 之前是否还能收到绘制回调。
             startSingleCharacterSelection(args!![0] as MotionEvent)
@@ -103,6 +127,30 @@ internal class TerminalSelectionMagnifier private constructor(
     private var draggedEndpoint: Int? = null
     private var pressX = 0f
     private var pressY = 0f
+    private val touchSlop = ViewConfiguration.get(terminalView.context).scaledTouchSlop
+    private val selectionScroller = Scroller(terminalView.context)
+    private var selectionScrollRemainder = 0f
+    private var longPressPendingScroll = false
+    private var longPressScrolling = false
+    private var longPressScrollY = 0f
+
+    private val selectionFling = object : Runnable {
+        override fun run() {
+            try {
+                if (!isSelectingText() || !terminalView.isAttachedToWindow) {
+                    stopSelectionFling()
+                    return
+                }
+                if (selectionScroller.computeScrollOffset()) {
+                    scrollSelectionRows(selectionScroller.currY - (getTopRow.invoke(terminalView) as Int))
+                    if (!selectionScroller.isFinished) terminalView.postOnAnimation(this)
+                }
+            } catch (e: Exception) {
+                stopSelectionFling()
+                Log.w(TAG, "滚动终端选区失败", e)
+            }
+        }
+    }
 
     private val refreshMagnifier = Runnable {
         if (observedTree == null) return@Runnable
@@ -137,6 +185,7 @@ internal class TerminalSelectionMagnifier private constructor(
         override fun onViewAttachedToWindow(v: View) = Unit
 
         override fun onViewDetachedFromWindow(v: View) {
+            if (v === terminalView) stopSelectionFling()
             if (v === terminalView || draggedEndpoint?.let { handles[it] === v } == true) {
                 endGesture()
             }
@@ -148,16 +197,40 @@ internal class TerminalSelectionMagnifier private constructor(
         terminalView.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    stopSelectionFling()
+                    selectionScrollRemainder = 0f
+                    longPressPendingScroll = false
+                    longPressScrolling = false
                     endGesture()
+                    if (isSelectingText() && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+                        terminalView.parent?.requestDisallowInterceptTouchEvent(true)
+                        libraryScroller.abortAnimation()
+                    }
                     if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !isSelectingText()) {
                         pressX = event.x
                         pressY = event.y
                         observeSelection()
                     }
                 }
-                MotionEvent.ACTION_MOVE -> refreshSelection()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN ->
+                MotionEvent.ACTION_MOVE -> {
+                    if (longPressPendingScroll && isSelectingText() && event.pointerCount == 1) {
+                        val distance = longPressScrollY - event.y
+                        if (longPressScrolling || abs(distance) > touchSlop) {
+                            longPressScrolling = true
+                            longPressScrollY = event.y
+                            scrollSelectionBy(distance)
+                        }
+                    } else {
+                        refreshSelection()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    longPressPendingScroll = false
+                    longPressScrolling = false
+                    selectionScrollRemainder = 0f
+                    terminalView.parent?.requestDisallowInterceptTouchEvent(false)
                     endGesture()
+                }
             }
             false
         }
@@ -167,6 +240,7 @@ internal class TerminalSelectionMagnifier private constructor(
             handle.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        stopSelectionFling()
                         endGesture()
                         draggedEndpoint = index
                         observeSelection()
@@ -182,6 +256,47 @@ internal class TerminalSelectionMagnifier private constructor(
     }
 
     private fun isSelectingText() = isSelectionActive.invoke(controller) as Boolean
+
+    private fun stopSelectionFling() {
+        terminalView.removeCallbacks(selectionFling)
+        selectionScroller.abortAnimation()
+    }
+
+    private fun scrollSelectionBy(distanceY: Float) {
+        endGesture()
+        scrolledWithFingerField.setBoolean(originalGestureListener, true)
+        val lineHeight = lineSpacingField.getInt(rendererField.get(terminalView))
+        if (lineHeight <= 0) return
+        val distance = selectionScrollRemainder + distanceY
+        val rows = (distance / lineHeight).toInt()
+        selectionScrollRemainder = distance - rows * lineHeight
+        if (rows != 0) scrollSelectionRows(rows)
+    }
+
+    private fun scrollSelectionRows(rowsDown: Int) {
+        val emulator = getEmulator.invoke(terminalView) ?: return
+        synchronized(emulator) {
+            // 选区使用缓冲区行号；只移动视口，不移动选区，也不解除输出暂停。
+            scrollbackBy.invoke(terminalView, -rowsDown)
+        }
+        renderSelection.invoke(controller)
+        terminalView.invalidate()
+    }
+
+    private fun flingSelection(velocityY: Float) {
+        stopSelectionFling()
+        endGesture()
+        val emulator = getEmulator.invoke(terminalView) ?: return
+        val screen = getScreen.invoke(emulator) ?: return
+        val lineHeight = lineSpacingField.getInt(rendererField.get(terminalView))
+        if (lineHeight <= 0) return
+        selectionScroller.fling(
+            0, getTopRow.invoke(terminalView) as Int,
+            0, -(velocityY / lineHeight).roundToInt(),
+            0, 0, -(getHistoryRows.invoke(screen) as Int), 0
+        )
+        terminalView.postOnAnimation(selectionFling)
+    }
 
     private fun refreshSelection() {
         if (observedTree == null) return
@@ -219,6 +334,12 @@ internal class TerminalSelectionMagnifier private constructor(
             renderSelection.invoke(controller)
             setSelectionActionMode.invoke(controller)
             observeSelection()
+            libraryScroller.abortAnimation()
+            longPressPendingScroll = true
+            longPressScrolling = false
+            longPressScrollY = event.y
+            selectionScrollRemainder = 0f
+            terminalView.parent?.requestDisallowInterceptTouchEvent(true)
             terminalView.invalidate()
         } catch (e: Exception) {
             // 不回退到默认整词选择，也不把终端留在冻结状态。
@@ -335,8 +456,8 @@ internal class TerminalSelectionMagnifier private constructor(
         val targetColumn = centerColumn.coerceIn(0.5f, columns - 0.5f)
         val targetStartCol =
             snapToColumn.invoke(screen, framedRow, targetColumn.toInt(), snapStart) as Int
-        // 行中有文字不代表当前指向的位置有内容。拖到空格时不显示空白镜面。
-        if (isCellBlank.invoke(screen, targetStartCol, framedRow) as Boolean) {
+        // 句中空格可展示两侧文字；句首、句末和整行空白不能仅靠单侧文字显示。
+        if (!hasMagnifierContent(screen, framedRow, targetStartCol, 0, columns)) {
             hideMagnifier()
             return
         }
@@ -386,6 +507,7 @@ internal class TerminalSelectionMagnifier private constructor(
                     }
                 }
                 if (endCol <= startCol || targetColumn < startCol || targetColumn >= endCol) continue
+                if (!hasMagnifierContent(screen, framedRow, targetStartCol, startCol, endCol)) continue
                 val candidateWidth =
                     ((endCol - startCol) * fontWidth * ZOOM).roundToInt() + horizontalPadding
                 if (candidateWidth <= visibleRect.width()) {
@@ -435,6 +557,12 @@ internal class TerminalSelectionMagnifier private constructor(
         )
     }
 
+    private fun hasMagnifierContent(screen: Any, row: Int, target: Int, start: Int, end: Int): Boolean {
+        fun hasText(column: Int) = !(isCellBlank.invoke(screen, column, row) as Boolean)
+        return hasText(target) ||
+            ((start until target).any(::hasText) && (target + 1 until end).any(::hasText))
+    }
+
     private fun hideMagnifier() {
         magnifier?.dismiss()
     }
@@ -450,6 +578,8 @@ internal class TerminalSelectionMagnifier private constructor(
     }
 
     fun dispose() {
+        stopSelectionFling()
+        terminalView.parent?.requestDisallowInterceptTouchEvent(false)
         endGesture()
         if (gestureListenerField.get(recognizer) === gestureListener) {
             gestureListenerField.set(recognizer, originalGestureListener)
@@ -471,7 +601,7 @@ internal class TerminalSelectionMagnifier private constructor(
         private const val CONTENT_PADDING_DP = 4
         private const val SIDE_PADDING_DP = 1
         private const val ELEVATION_DP = 8f
-        private const val ZOOM = 1.35f
+        private const val ZOOM = 1.25f
 
         private fun Class<*>.field(name: String) = getDeclaredField(name).apply {
             isAccessible = true

@@ -9,12 +9,14 @@ import android.graphics.Paint
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Scroller
 import com.awkoo.libterminal.engine.TerminalSession
 import com.awkoo.libterminal.view.TerminalView
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -135,6 +137,145 @@ class TerminalSelectionMagnifierTest {
     }
 
     @Test
+    fun magnifierShowsInteriorSpacesButNotLeadingTrailingOrEntirelyBlankAreas() {
+        append("\r\n  ab  cd  \r\n甲  乙\r\n")
+        val screen = emulator.javaClass.getMethod("getScreen").invoke(emulator)
+        val hasContent = TerminalSelectionMagnifier::class.java.getDeclaredMethod(
+            "hasMagnifierContent", Any::class.java,
+            Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!,
+            Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!
+        ).apply { isAccessible = true }
+        fun visible(row: Int, column: Int, start: Int = 0, end: Int = 10) =
+            hasContent.invoke(magnifier, screen, row, column, start, end) as Boolean
+
+        assertTrue(visible(1, 2)) // 可见文字。
+        assertTrue(visible(1, 4)) // 两个单词之间的连续空格。
+        assertTrue(visible(1, 5))
+        assertFalse(visible(1, 0))
+        assertFalse(visible(1, 1))
+        assertFalse(visible(1, 8)) // 句末仅左侧有字。
+        assertFalse(visible(1, 9))
+        assertFalse(visible(3, 5)) // 整行空白。
+        assertFalse(visible(1, 4, start = 4)) // 镜面实际取景也必须两侧都有字。
+        assertFalse(visible(1, 4, end = 6))
+        assertTrue(visible(2, 2)) // 中文宽字符旁的空格同样处理。
+        assertTrue(visible(2, 3))
+        assertFalse(visible(2, 6))
+    }
+
+    @Test
+    fun selectionScrollMovesViewportBothWaysWithoutMovingSelectionOrUnpausingOutput() {
+        createHistoryAndSelect()
+        val selected = selectors()
+        val startTop = topRow()
+        val startY = pointY(selected[0])
+        val listenerField = recognizer.javaClass.field("listener")
+        val listener = listenerField.get(recognizer)
+        val onScroll = listenerField.type.getMethod(
+            "onScroll", MotionEvent::class.java, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!
+        )
+        motion(MotionEvent.ACTION_MOVE, 200f, 260f).useEvent {
+            assertEquals(true, onScroll.invoke(listener, it, 0f, -60f))
+        }
+        assertEquals(startTop - 3, topRow())
+        assertEquals(startY + 60, pointY(selected[0]))
+        assertArrayEquals(selected, selectors())
+        assertTrue(emulator.javaClass.field("isPaused").getBoolean(emulator))
+
+        motion(MotionEvent.ACTION_MOVE, 200f, 220f).useEvent {
+            onScroll.invoke(listener, it, 0f, 40f)
+        }
+        assertEquals(startTop - 1, topRow())
+        assertArrayEquals(selected, selectors())
+        assertTrue(controller.javaClass.getMethod("isActive").invoke(controller) as Boolean)
+    }
+
+    @Test
+    fun selectionScrollStaysLocalEvenWhenTerminalMouseTrackingIsEnabled() {
+        append("\u001b[?1000h")
+        assertTrue(emulator.javaClass.getMethod("isMouseTrackingActive").invoke(emulator) as Boolean)
+        createHistoryAndSelect()
+        val selected = selectors()
+        val listenerField = recognizer.javaClass.field("listener")
+        val onScroll = listenerField.type.getMethod(
+            "onScroll", MotionEvent::class.java, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!
+        )
+        motion(MotionEvent.ACTION_MOVE, 200f, 260f).useEvent {
+            onScroll.invoke(listenerField.get(recognizer), it, 0f, -60f)
+        }
+        assertEquals(-3, topRow())
+        assertArrayEquals(selected, selectors())
+        assertTrue(emulator.javaClass.field("isPaused").getBoolean(emulator))
+    }
+
+    @Test
+    fun sameFingerCanScrollAfterLongPressAndFreshGesturesDoNotReuseScrollRemainder() {
+        append("\r\n" + (0 until 100).joinToString("\r\n") { "row$it" })
+        startSelection(25f, 205f)
+        val selected = selectors()
+        // Android 的 GestureDetector 长按后不再调用 onScroll，触摸路径必须单独支持。
+        motion(MotionEvent.ACTION_MOVE, 25f, 265f).useEvent { terminal.dispatchTouchEvent(it) }
+        assertEquals(-3, topRow())
+        assertArrayEquals(selected, selectors())
+        motion(MotionEvent.ACTION_UP, 25f, 265f).useEvent { terminal.dispatchTouchEvent(it) }
+
+        val listenerField = recognizer.javaClass.field("listener")
+        val onScroll = listenerField.type.getMethod(
+            "onScroll", MotionEvent::class.java, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!
+        )
+        repeat(2) {
+            motion(MotionEvent.ACTION_DOWN, 200f, 200f).useEvent { terminal.dispatchTouchEvent(it) }
+            motion(MotionEvent.ACTION_MOVE, 200f, 210f).useEvent {
+                onScroll.invoke(listenerField.get(recognizer), it, 0f, -10f)
+            }
+            motion(MotionEvent.ACTION_CANCEL, 200f, 210f).useEvent { terminal.dispatchTouchEvent(it) }
+        }
+        assertEquals(-3, topRow())
+        assertArrayEquals(selected, selectors())
+    }
+
+    @Test
+    fun selectionScrollClampsAtHistoryBoundsAndFlingStopsOnNewTouchOrDisposal() {
+        createHistoryAndSelect()
+        val selected = selectors()
+        val listenerField = recognizer.javaClass.field("listener")
+        val onScroll = listenerField.type.getMethod(
+            "onScroll", MotionEvent::class.java, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!
+        )
+        motion(MotionEvent.ACTION_MOVE, 200f, 260f).useEvent {
+            onScroll.invoke(listenerField.get(recognizer), it, 0f, -100000f)
+        }
+        val screen = emulator.javaClass.getMethod("getScreen").invoke(emulator)
+        val historyRows = screen.javaClass.getMethod("getActiveTranscriptRows").invoke(screen) as Int
+        assertEquals(-historyRows, topRow())
+        motion(MotionEvent.ACTION_MOVE, 200f, 200f).useEvent {
+            onScroll.invoke(listenerField.get(recognizer), it, 0f, 100000f)
+        }
+        assertEquals(0, topRow())
+
+        val onFling = listenerField.type.getMethod(
+            "onFling", MotionEvent::class.java, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!
+        )
+        val scroller = TerminalSelectionMagnifier::class.java.field("selectionScroller").get(magnifier) as Scroller
+        fun fling() {
+            motion(MotionEvent.ACTION_UP, 200f, 260f).useEvent {
+                onFling.invoke(listenerField.get(recognizer), it, 0f, 4000f)
+            }
+            assertFalse(scroller.isFinished)
+            assertTrue(scroller.finalY in -historyRows until 0)
+        }
+        fling()
+        motion(MotionEvent.ACTION_DOWN, 200f, 260f).useEvent { terminal.dispatchTouchEvent(it) }
+        assertTrue(scroller.isFinished)
+        fling()
+        magnifier!!.dispose()
+        magnifier = null
+        assertTrue(scroller.isFinished)
+        assertArrayEquals(selected, selectors())
+        assertTrue(emulator.javaClass.field("isPaused").getBoolean(emulator))
+    }
+
+    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun rowFrameHasOpaqueBackgroundAtEveryEdgeAndNeverIncludesAdjacentWhiteRows() {
         val paint = Paint()
@@ -152,7 +293,7 @@ class TerminalSelectionMagnifierTest {
         for (width in listOf(97, 98)) {
             for (height in listOf(39, 40)) {
                 val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.35f, Color.BLACK, sourceRow)
+                drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.25f, Color.BLACK, sourceRow)
                 for (x in 0 until width) {
                     assertEquals(Color.BLACK, frame.getPixel(x, 0))
                     assertEquals(Color.BLACK, frame.getPixel(x, height - 1))
@@ -190,7 +331,7 @@ class TerminalSelectionMagnifierTest {
         val sourceRow = Bitmap.createBitmap(48, 20, Bitmap.Config.ARGB_8888)
         for (newColor in listOf(Color.RED, Color.GREEN)) {
             color = newColor
-            drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.35f, Color.BLACK, sourceRow)
+            drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.25f, Color.BLACK, sourceRow)
             assertEquals(1f, transform[Matrix.MSCALE_X], 0f)
             assertEquals(1f, transform[Matrix.MSCALE_Y], 0f)
             assertEquals(newColor, frame.getPixel(frame.width / 2, frame.height / 2))
@@ -199,6 +340,31 @@ class TerminalSelectionMagnifierTest {
         sourceRow.recycle()
         frame.recycle()
     }
+
+    private fun startSelection(x: Float, y: Float) {
+        motion(MotionEvent.ACTION_DOWN, x, y).useEvent { terminal.dispatchTouchEvent(it) }
+        val listenerField = recognizer.javaClass.field("listener")
+        motion(MotionEvent.ACTION_DOWN, x, y).useEvent {
+            listenerField.type.getMethod("onLongPress", MotionEvent::class.java)
+                .invoke(listenerField.get(recognizer), it)
+        }
+    }
+
+    private fun createHistoryAndSelect() {
+        append("\r\n" + (0 until 100).joinToString("\r\n") { "row$it" })
+        startSelection(25f, 205f)
+        motion(MotionEvent.ACTION_UP, 25f, 205f).useEvent { terminal.dispatchTouchEvent(it) }
+    }
+
+    private fun selectors() = IntArray(4).also {
+        controller.javaClass.getMethod("getSelectors", IntArray::class.java).invoke(controller, it)
+    }
+
+    private fun topRow() = TerminalView::class.java.methods
+        .single { it.name.substringBefore('$') == "getTopRow" }.invoke(terminal) as Int
+
+    private fun pointY(row: Int) = TerminalView::class.java.methods
+        .single { it.name.substringBefore('$') == "getPointY" }.invoke(terminal, row) as Int
 
     private fun stopSelection() {
         controller.javaClass.field("showStartTime").setLong(controller, 0L)
