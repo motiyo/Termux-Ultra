@@ -70,6 +70,9 @@ internal class TerminalSelectionMagnifier private constructor(
     private val handles = listOf("startHandle", "endHandle").map {
         controllerClass.field(it).get(controller) as View
     }
+    // 手柄弹窗在整词位置创建后，update() 只异步挪窗；先丢弃旧弹窗，
+    // 让修正后的 render() 直接按最终坐标创建，避免闪一下默认位置。
+    private val hideHandlePopup = handles.map { it.javaClass.getMethod("hide") }
 
     private val density = terminalView.resources.displayMetrics.density
     private val selection = IntArray(4)
@@ -108,6 +111,7 @@ internal class TerminalSelectionMagnifier private constructor(
             // 库会先扩展成单词，必须在首次绘制前收窄，避免整行高亮闪一下。
             // 拖动手柄时沿用已有选区，不能再重置到最初按下的字符。
             if (draggedEndpoint == null && !selectionAdjusted && isSelectingText()) {
+                discardDefaultHandlePopups()
                 selectPressedCharacter()
                 selectionAdjusted = true
                 revealInitialHandles()
@@ -196,6 +200,15 @@ internal class TerminalSelectionMagnifier private constructor(
         if (handlesSuppressed) return
         handlesSuppressed = true
         handles.forEach { it.visibility = View.INVISIBLE }
+    }
+
+    /** 在首次绘制前移除按整词位置创建的弹窗；它们此时仍是隐藏的，不会看到跳动。 */
+    private fun discardDefaultHandlePopups() {
+        if (!handlesSuppressed) return
+        handles.forEachIndexed { index, handle ->
+            runCatching { hideHandlePopup[index].invoke(handle) }
+                .onFailure { Log.w(TAG, "丢弃默认选择手柄失败", it) }
+        }
     }
 
     private fun revealInitialHandles() {
@@ -548,7 +561,7 @@ internal class TerminalSelectionMagnifier private constructor(
         private const val ROW_GAP_DP = 4
         private const val CONTENT_PADDING_DP = 4
         private const val SIDE_PADDING_DP = 1
-        private const val FINGER_CLEARANCE_DP = 48
+        private const val FINGER_CLEARANCE_DP = 40
         private const val ELEVATION_DP = 8f
         private const val ZOOM = 1.5f
 
