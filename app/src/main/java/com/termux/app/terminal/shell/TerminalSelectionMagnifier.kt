@@ -46,13 +46,6 @@ internal class TerminalSelectionMagnifier private constructor(
     private val emulatorClass = Class.forName("com.awkoo.libterminal.engine.TerminalEmulator")
     private val emulatorColumnsField = emulatorClass.getField("columns")
     private val getScreen = emulatorClass.getMethod("getScreen")
-    private val getSelectedText = emulatorClass.getMethod(
-        "getSelectedText",
-        Int::class.javaPrimitiveType!!,
-        Int::class.javaPrimitiveType!!,
-        Int::class.javaPrimitiveType!!,
-        Int::class.javaPrimitiveType!!
-    )
     private val screenClass = Class.forName("com.awkoo.libterminal.engine.buffer.TerminalBuffer")
     private val snapAlignClass = Class.forName("com.awkoo.libterminal.engine.buffer.SnapAlign")
     private val snapStart = snapAlignClass.getField("Start").get(null)
@@ -62,6 +55,11 @@ internal class TerminalSelectionMagnifier private constructor(
         Int::class.javaPrimitiveType!!,
         Int::class.javaPrimitiveType!!,
         snapAlignClass
+    )
+    private val isCellBlank = screenClass.getMethod(
+        "isCellBlank",
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!
     )
     private val rendererField = viewClass.field("renderer")
     private val lineSpacingField = rendererField.type.getField("fontLineSpacing")
@@ -88,6 +86,7 @@ internal class TerminalSelectionMagnifier private constructor(
     private var draggedEndpoint: Int? = null
     private var selectionAdjusted = false
     private var handlesSuppressed = false
+    private var fixedWindowTop: Int? = null
     private var pressX = 0f
     private var pressY = 0f
     private var touchRawY = 0f
@@ -250,15 +249,6 @@ internal class TerminalSelectionMagnifier private constructor(
         terminalView.invalidate()
     }
 
-    /** 只含空格的行没有可放大的内容，不显示镜面。 */
-    private fun isRowBlank(row: Int): Boolean {
-        val emulator = getEmulator.invoke(terminalView) ?: return true
-        val columns = emulatorColumnsField.getInt(emulator)
-        if (columns <= 0) return true
-        val text = getSelectedText.invoke(emulator, 0, row, columns - 1, row) as? String
-        return text.isNullOrBlank()
-    }
-
     private fun showSelectionRow() {
         val renderer = rendererField.get(terminalView)
         val lineHeight = lineSpacingField.getInt(renderer)
@@ -286,11 +276,6 @@ internal class TerminalSelectionMagnifier private constructor(
             framedRow = selection[endpoint]
             rowTop = terminalRowTop(framedRow, baselineOffset)
             centerColumn = (if (endpoint == 0) selection[2] else selection[3]) + 0.5f
-        }
-
-        if (isRowBlank(framedRow)) {
-            hideMagnifier()
-            return
         }
 
         terminalView.getWindowVisibleDisplayFrame(windowFrame)
@@ -338,6 +323,11 @@ internal class TerminalSelectionMagnifier private constructor(
         val targetColumn = centerColumn.coerceIn(0.5f, columns - 0.5f)
         val targetStartCol =
             snapToColumn.invoke(screen, framedRow, targetColumn.toInt(), snapStart) as Int
+        // 行中有文字不代表当前指向的位置有内容。拖到空格时不显示空白镜面。
+        if (isCellBlank.invoke(screen, targetStartCol, framedRow) as Boolean) {
+            hideMagnifier()
+            return
+        }
 
         // 取景从字符边界开始和结束，避免左右两端出现半个汉字。
         var contentStartCol = 0
@@ -392,17 +382,17 @@ internal class TerminalSelectionMagnifier private constructor(
             return
         }
 
-        // 手柄在文字下方，触点还会偏离手柄尖端；只留行间距不足以避开手指。
-        // 取景仍对准选中行，镜面底边同时避开选中行和当前触点。
-        val windowBottom = minOf(
+        // 首次显示时避开选中行和手指；本次手势内固定纵坐标，只让镜面水平跟随。
+        val initialWindowBottom = minOf(
             rowTop - (ROW_GAP_DP * density).roundToInt(),
             (touchRawY - screenLocation[1] - FINGER_CLEARANCE_DP * density).roundToInt()
         )
-        val windowTop = windowBottom - height
+        val windowTop = fixedWindowTop ?: (initialWindowBottom - height)
         if (windowTop + screenLocation[1] < windowFrame.top) {
             hideMagnifier()
             return
         }
+        if (fixedWindowTop == null) fixedWindowTop = windowTop
 
         val lens = magnifier?.takeIf { it.width == width && it.height == height }
             ?: Magnifier.Builder(terminalView)
@@ -537,6 +527,7 @@ internal class TerminalSelectionMagnifier private constructor(
         observedTree = null
         draggedEndpoint = null
         selectionAdjusted = false
+        fixedWindowTop = null
         if (!isSelectingText()) revealInitialHandles()
         hideMagnifier()
     }
