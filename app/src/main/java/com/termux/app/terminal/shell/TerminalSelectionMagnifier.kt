@@ -47,6 +47,7 @@ internal class TerminalSelectionMagnifier private constructor(
     private var draggedEndpoint: Int? = null
     private var pressX = 0f
     private var pressY = 0f
+    private var touchRawY = 0f
 
     private val refreshMagnifier = Runnable {
         if (observedTree == null) return@Runnable
@@ -90,9 +91,11 @@ internal class TerminalSelectionMagnifier private constructor(
                     if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !isSelectingText()) {
                         pressX = event.x
                         pressY = event.y
+                        touchRawY = event.rawY
                         observeSelection()
                     }
                 }
+                MotionEvent.ACTION_MOVE -> updateTouchPosition(event)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN ->
                     endGesture()
             }
@@ -106,9 +109,11 @@ internal class TerminalSelectionMagnifier private constructor(
                     MotionEvent.ACTION_DOWN -> {
                         endGesture()
                         draggedEndpoint = index
+                        touchRawY = event.rawY
                         observeSelection()
                         terminalView.invalidate()
                     }
+                    MotionEvent.ACTION_MOVE -> updateTouchPosition(event)
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endGesture()
                 }
                 false
@@ -117,6 +122,13 @@ internal class TerminalSelectionMagnifier private constructor(
     }
 
     private fun isSelectingText() = isSelectionActive.invoke(controller) as Boolean
+
+    private fun updateTouchPosition(event: MotionEvent) {
+        if (observedTree == null) return
+        touchRawY = event.rawY
+        // 即使手柄仍停在同一格，也要随手指更新镜面位置。
+        terminalView.invalidate()
+    }
 
     private fun observeSelection() {
         val tree = terminalView.viewTreeObserver
@@ -153,10 +165,15 @@ internal class TerminalSelectionMagnifier private constructor(
         }
 
         val height = (lineHeight * ZOOM).roundToInt()
-        val windowBottom = rowTop - (ROW_GAP_DP * density).roundToInt()
-        val windowTop = windowBottom - height
         terminalView.getWindowVisibleDisplayFrame(windowFrame)
         terminalView.getLocationOnScreen(screenLocation)
+        // 手柄在文字下方，触点还会偏离手柄尖端；只留行间距不足以避开手指。
+        // 取景仍对准选中行，镜面底边同时避开选中行和当前触点。
+        val windowBottom = minOf(
+            rowTop - (ROW_GAP_DP * density).roundToInt(),
+            (touchRawY - screenLocation[1] - FINGER_CLEARANCE_DP * density).roundToInt()
+        )
+        val windowTop = windowBottom - height
         if (!terminalView.getLocalVisibleRect(visibleRect) ||
             rowTop < visibleRect.top || rowTop + lineHeight > visibleRect.bottom ||
             windowTop + screenLocation[1] < windowFrame.top
@@ -245,6 +262,7 @@ internal class TerminalSelectionMagnifier private constructor(
         private const val TAG = "TerminalSelectionMagnifier"
         private const val WIDTH_DP = 88
         private const val ROW_GAP_DP = 4
+        private const val FINGER_CLEARANCE_DP = 48
         private const val ELEVATION_DP = 8f
         private const val ZOOM = 1.5f
 
