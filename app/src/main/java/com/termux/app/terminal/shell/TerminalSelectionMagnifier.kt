@@ -86,10 +86,8 @@ internal class TerminalSelectionMagnifier private constructor(
     private var draggedEndpoint: Int? = null
     private var selectionAdjusted = false
     private var handlesSuppressed = false
-    private var fixedWindowTop: Int? = null
     private var pressX = 0f
     private var pressY = 0f
-    private var touchRawY = 0f
 
     private val refreshMagnifier = Runnable {
         if (observedTree == null) return@Runnable
@@ -150,11 +148,10 @@ internal class TerminalSelectionMagnifier private constructor(
                         suppressInitialHandles()
                         pressX = event.x
                         pressY = event.y
-                        touchRawY = event.rawY
                         observeSelection()
                     }
                 }
-                MotionEvent.ACTION_MOVE -> updateTouchPosition(event)
+                MotionEvent.ACTION_MOVE -> refreshSelection()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN ->
                     endGesture()
             }
@@ -168,11 +165,10 @@ internal class TerminalSelectionMagnifier private constructor(
                     MotionEvent.ACTION_DOWN -> {
                         endGesture()
                         draggedEndpoint = index
-                        touchRawY = event.rawY
                         observeSelection()
                         terminalView.invalidate()
                     }
-                    MotionEvent.ACTION_MOVE -> updateTouchPosition(event)
+                    MotionEvent.ACTION_MOVE -> refreshSelection()
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endGesture()
                 }
                 false
@@ -182,10 +178,9 @@ internal class TerminalSelectionMagnifier private constructor(
 
     private fun isSelectingText() = isSelectionActive.invoke(controller) as Boolean
 
-    private fun updateTouchPosition(event: MotionEvent) {
+    private fun refreshSelection() {
         if (observedTree == null) return
-        touchRawY = event.rawY
-        // 即使手柄仍停在同一格，也要随手指更新镜面位置。
+        // 在库处理完手柄移动、重绘选区之后再更新镜面。
         terminalView.invalidate()
     }
 
@@ -328,15 +323,23 @@ internal class TerminalSelectionMagnifier private constructor(
             hideMagnifier()
             return
         }
+        val targetEndCol = if (targetStartCol + 1 >= columns) columns else {
+            snapToColumn.invoke(screen, framedRow, targetStartCol + 1, snapEnd) as Int
+        }
+        val mirrorFraming = endpoint == 0
 
         // 取景从字符边界开始和结束，避免左右两端出现半个汉字。
         var contentStartCol = 0
         var contentEndCol = 0
         var contentFits = false
         for (span in preferredColumns downTo 1) {
-            // 四字取景时，目标字符前保留两格（一个汉字），使其位于第 2 个位置。
-            // 从字符起点计算，按在同一汉字的前半格或后半格都保持相同位置。
-            val preferredStart = (targetStartCol - span / 4)
+            // 右手柄/长按：目标前留一个汉字，位于第 2 位；左手柄镜像到第 3 位。
+            // 按完整字符边界计算，触及同一宽字符的两半格不会改变取景。
+            val preferredStart = (if (mirrorFraming) {
+                targetEndCol - span + span / 4
+            } else {
+                targetStartCol - span / 4
+            })
                 .coerceIn(0, (columns - span).coerceAtLeast(0))
             // 宽字符吸附边界时会改变窗口的一格；尝试附近起点，避免目标字被排除，
             // 同时保持字符边界且优先采用最接近目标位置的窗口。
@@ -344,16 +347,26 @@ internal class TerminalSelectionMagnifier private constructor(
                 val offset = if (shift == 0) 0
                 else if (shift % 2 == 1) -(shift + 1) / 2
                 else shift / 2
-                val candidateStart = preferredStart + offset
+                val candidateStart = preferredStart + if (mirrorFraming) -offset else offset
                 if (candidateStart !in 0..(columns - span).coerceAtLeast(0)) continue
 
-                val startCol = snapToColumn.invoke(screen, framedRow, candidateStart, snapStart) as Int
-                val desiredEnd = (startCol + span).coerceAtMost(columns)
-                // 终点向内对齐，避免 8 格取景向两侧扩展后又显示成 5 个汉字。
-                val endCol = if (desiredEnd >= columns) {
-                    columns
+                val startCol: Int
+                val endCol: Int
+                if (mirrorFraming) {
+                    val candidateEnd = candidateStart + span
+                    endCol = if (candidateEnd >= columns) columns else {
+                        snapToColumn.invoke(screen, framedRow, candidateEnd, snapEnd) as Int
+                    }
+                    startCol = snapToColumn.invoke(
+                        screen, framedRow, (endCol - span).coerceAtLeast(0), snapEnd
+                    ) as Int
                 } else {
-                    snapToColumn.invoke(screen, framedRow, desiredEnd, snapStart) as Int
+                    startCol = snapToColumn.invoke(screen, framedRow, candidateStart, snapStart) as Int
+                    val desiredEnd = (startCol + span).coerceAtMost(columns)
+                    // 终点向内对齐，避免 8 格取景向两侧扩展后又显示成 5 个汉字。
+                    endCol = if (desiredEnd >= columns) columns else {
+                        snapToColumn.invoke(screen, framedRow, desiredEnd, snapStart) as Int
+                    }
                 }
                 if (endCol <= startCol || targetColumn < startCol || targetColumn >= endCol) continue
                 val candidateWidth =
@@ -382,17 +395,13 @@ internal class TerminalSelectionMagnifier private constructor(
             return
         }
 
-        // 首次显示时避开选中行和手指；本次手势内固定纵坐标，只让镜面水平跟随。
-        val initialWindowBottom = minOf(
-            rowTop - (ROW_GAP_DP * density).roundToInt(),
-            (touchRawY - screenLocation[1] - FINGER_CLEARANCE_DP * density).roundToInt()
-        )
-        val windowTop = fixedWindowTop ?: (initialWindowBottom - height)
+        // 镜面随当前端点所在行移动，底边与选中行顶部始终隔一行高度。
+        // 顶部空间不足时隐藏，不改间距或挤到选中文字上。
+        val windowTop = rowTop - lineHeight - height
         if (windowTop + screenLocation[1] < windowFrame.top) {
             hideMagnifier()
             return
         }
-        if (fixedWindowTop == null) fixedWindowTop = windowTop
 
         val lens = magnifier?.takeIf { it.width == width && it.height == height }
             ?: Magnifier.Builder(terminalView)
@@ -527,7 +536,6 @@ internal class TerminalSelectionMagnifier private constructor(
         observedTree = null
         draggedEndpoint = null
         selectionAdjusted = false
-        fixedWindowTop = null
         if (!isSelectingText()) revealInitialHandles()
         hideMagnifier()
     }
@@ -549,10 +557,8 @@ internal class TerminalSelectionMagnifier private constructor(
         // 最多 4 个全角汉字（每字占两格），中英文混排时也不截断字符。
         private const val CONTENT_COLUMNS = 8
         private const val MAX_ALIGNMENT_SHIFT = 2
-        private const val ROW_GAP_DP = 4
         private const val CONTENT_PADDING_DP = 4
         private const val SIDE_PADDING_DP = 1
-        private const val FINGER_CLEARANCE_DP = 40
         private const val ELEVATION_DP = 8f
         private const val ZOOM = 1.5f
 
