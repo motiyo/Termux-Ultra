@@ -83,6 +83,7 @@ internal class TerminalSelectionMagnifier private constructor(
     private var observedTree: ViewTreeObserver? = null
     private var draggedEndpoint: Int? = null
     private var selectionAdjusted = false
+    private var handlesSuppressed = false
     private var pressX = 0f
     private var pressY = 0f
     private var touchRawY = 0f
@@ -108,6 +109,7 @@ internal class TerminalSelectionMagnifier private constructor(
             if (draggedEndpoint == null && !selectionAdjusted && isSelectingText()) {
                 selectPressedCharacter()
                 selectionAdjusted = true
+                revealInitialHandles()
             }
             // 等修正后的选区提交后再取像素，避免放大镜采到上一帧。
             observedTree?.let { tree ->
@@ -138,6 +140,10 @@ internal class TerminalSelectionMagnifier private constructor(
                 MotionEvent.ACTION_DOWN -> {
                     endGesture()
                     if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !isSelectingText()) {
+                        // TextSelectionCursorController.show() synchronously lays out and shows
+                        // the default (word-expanded) handles. Keep them invisible until the
+                        // pre-draw correction has installed the pressed character.
+                        suppressInitialHandles()
                         pressX = event.x
                         pressY = event.y
                         touchRawY = event.rawY
@@ -183,6 +189,18 @@ internal class TerminalSelectionMagnifier private constructor(
         val tree = terminalView.viewTreeObserver
         tree.addOnPreDrawListener(drawListener)
         observedTree = tree
+    }
+
+    private fun suppressInitialHandles() {
+        if (handlesSuppressed) return
+        handlesSuppressed = true
+        handles.forEach { it.visibility = View.INVISIBLE }
+    }
+
+    private fun revealInitialHandles() {
+        if (!handlesSuppressed) return
+        handles.forEach { it.visibility = View.VISIBLE }
+        handlesSuppressed = false
     }
 
     private fun terminalRowTop(row: Int, baselineOffset: Int): Int =
@@ -478,11 +496,13 @@ internal class TerminalSelectionMagnifier private constructor(
         observedTree = null
         draggedEndpoint = null
         selectionAdjusted = false
+        if (!isSelectingText()) revealInitialHandles()
         hideMagnifier()
     }
 
     fun dispose() {
         endGesture()
+        revealInitialHandles()
         terminalView.setOnTouchListener(null)
         terminalView.removeOnAttachStateChangeListener(detachListener)
         handles.forEach { handle ->
