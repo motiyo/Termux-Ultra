@@ -181,6 +181,8 @@ android {
 
     testOptions {
         unitTests.returnDefaultValues = true
+        // Robolectric 需要真实合并资源才能构造 TerminalView（选择手柄来自 libterminal 的 drawable）。
+        unitTests.includeAndroidResources = true
     }
 
     buildTypes {
