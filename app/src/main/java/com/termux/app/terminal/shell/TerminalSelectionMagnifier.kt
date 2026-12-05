@@ -560,7 +560,7 @@ internal class TerminalSelectionMagnifier private constructor(
         private const val CONTENT_PADDING_DP = 4
         private const val SIDE_PADDING_DP = 1
         private const val ELEVATION_DP = 8f
-        private const val ZOOM = 1.5f
+        private const val ZOOM = 1.35f
 
         private fun Class<*>.field(name: String) = getDeclaredField(name).apply {
             isAccessible = true
