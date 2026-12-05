@@ -109,7 +109,12 @@ internal class TerminalSelectionMagnifier private constructor(
             // 拖动手柄时沿用已有选区，不能再重置到最初按下的字符。
             if (draggedEndpoint == null && !selectionAdjusted && isSelectingText()) {
                 discardDefaultHandlePopups()
-                selectPressedCharacter()
+                if (!selectPressedCharacter()) {
+                    // Do not let the default word selection reach a visible frame if the
+                    // emulator is still initializing. Retry on the next frame instead.
+                    terminalView.postInvalidateOnAnimation()
+                    return@OnPreDrawListener false
+                }
                 selectionAdjusted = true
                 revealInitialHandles()
             }
@@ -120,6 +125,13 @@ internal class TerminalSelectionMagnifier private constructor(
             }
         } catch (e: Exception) {
             Log.w(TAG, "绘制前修正终端选区失败", e)
+            val retryCorrection = runCatching {
+                draggedEndpoint == null && !selectionAdjusted && isSelectingText()
+            }.getOrDefault(false)
+            if (retryCorrection) {
+                terminalView.postInvalidateOnAnimation()
+                return@OnPreDrawListener false
+            }
             endGesture()
         }
         true
@@ -218,11 +230,11 @@ internal class TerminalSelectionMagnifier private constructor(
      * 长按后把库扩展出来的单词选区收窄为按下的单个字符。
      * 中文等宽字符占两格，起点向字符起始吸附，终点向字符之后吸附。
      */
-    private fun selectPressedCharacter() {
-        val emulator = getEmulator.invoke(terminalView) ?: return
-        val screen = getScreen.invoke(emulator) ?: return
+    private fun selectPressedCharacter(): Boolean {
+        val emulator = getEmulator.invoke(terminalView) ?: return false
+        val screen = getScreen.invoke(emulator) ?: return false
         val columns = emulatorColumnsField.getInt(emulator)
-        if (columns <= 0) return
+        if (columns <= 0) return false
 
         val packed = bufferCellAt.invoke(terminalView, pressX, pressY) as Long
         val column = (packed ushr 32).toInt().coerceIn(0, columns - 1)
@@ -242,6 +254,7 @@ internal class TerminalSelectionMagnifier private constructor(
         renderSelection.invoke(controller)
         // 选区高亮由 TerminalView.onDraw 读取，需主动重绘才会收窄到单字符。
         terminalView.invalidate()
+        return true
     }
 
     private fun showSelectionRow() {
