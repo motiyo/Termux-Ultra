@@ -6,12 +6,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Scroller
 import com.awkoo.libterminal.engine.TerminalSession
 import com.awkoo.libterminal.view.TerminalView
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -276,6 +278,124 @@ class TerminalSelectionMagnifierTest {
     }
 
     @Test
+    fun fullScreenSwipeAfterSelectionSendsWheelAndSelectionFollowsProgramRedrawBothWays() {
+        selectInFullScreen()
+        val text = selectedText()
+        swipe(200f, 260f)
+        val up = readProgramInput()
+        assertTrue("Full-screen application must receive wheel-up: $up", up.contains("\u001b[<64;"))
+        assertFalse(emulator.javaClass.field("isPaused").getBoolean(emulator))
+        assertEquals(0, topRow()) // 备用屏没有本地回滚区。
+
+        drawFullScreen(-3)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals(13, selectors()[0])
+        assertEquals(text, selectedText())
+        assertTrue(controller.javaClass.getMethod("isActive").invoke(controller) as Boolean)
+
+        swipe(260f, 200f)
+        val down = readProgramInput()
+        assertTrue("Full-screen application must receive wheel-down: $down", down.contains("\u001b[<65;"))
+        drawFullScreen(0)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals(10, selectors()[0])
+        assertEquals(text, selectedText())
+    }
+
+    @Test
+    fun fullScreenLongPressWithoutLiftingAlsoSendsExactlyOneScrollAndOutputIsNotFrozen() {
+        selectInFullScreen(lift = false)
+        motion(MotionEvent.ACTION_MOVE, 25f, 265f).useEvent { terminal.dispatchTouchEvent(it) }
+        val sent = readProgramInput()
+        assertEquals(3, Regex("\u001b\\[<64;").findAll(sent).count())
+        assertFalse(emulator.javaClass.field("isPaused").getBoolean(emulator))
+        drawFullScreen(-3)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals(13, selectors()[0])
+        assertTrue(controller.javaClass.getMethod("isActive").invoke(controller) as Boolean)
+        motion(MotionEvent.ACTION_UP, 25f, 265f).useEvent { terminal.dispatchTouchEvent(it) }
+    }
+
+    @Test
+    fun fullScreenWithoutMouseTrackingUsesNormalArrowScrollAndCanRedraw() {
+        selectInFullScreen(mouse = false)
+        swipe(200f, 260f)
+        assertTrue(readProgramInput().contains("\u001b[A"))
+        assertFalse(emulator.javaClass.field("isPaused").getBoolean(emulator))
+        drawFullScreen(-3)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals(13, selectors()[0])
+    }
+
+    @Test
+    fun fullScreenMultilineSelectionKeepsItsTextAndColumnsWhenProgramScrolls() {
+        selectInFullScreen()
+        controller.javaClass.field("selectionEndRow").setInt(controller, 12)
+        controller.javaClass.field("selectionEndCol").setInt(controller, 7)
+        val selected = selectors()
+        val text = selectedText()
+        swipe(200f, 260f)
+        drawFullScreen(-3)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertArrayEquals(intArrayOf(13, 15, selected[2], selected[3]), selectors())
+        assertEquals(text, selectedText())
+    }
+
+    @Test
+    fun fullScreenLongPressScrollContinuesIfOriginalSelectionLeavesScreen() {
+        selectInFullScreen(lift = false)
+        motion(MotionEvent.ACTION_MOVE, 25f, 265f).useEvent { terminal.dispatchTouchEvent(it) }
+        readProgramInput()
+        drawFullScreen(100)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(controller.javaClass.getMethod("isActive").invoke(controller) as Boolean)
+        motion(MotionEvent.ACTION_MOVE, 25f, 325f).useEvent { terminal.dispatchTouchEvent(it) }
+        assertTrue(readProgramInput().contains("\u001b[<64;"))
+        assertFalse(emulator.javaClass.field("isPaused").getBoolean(emulator))
+        motion(MotionEvent.ACTION_UP, 25f, 325f).useEvent { terminal.dispatchTouchEvent(it) }
+    }
+
+    @Test
+    fun fullScreenRedrawClearsSelectionWhenOriginalTextIsGoneOrAmbiguous() {
+        selectInFullScreen()
+        swipe(200f, 260f)
+        drawFullScreen(100)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(controller.javaClass.getMethod("isActive").invoke(controller) as Boolean)
+        assertFalse(emulator.javaClass.field("isPaused").getBoolean(emulator))
+
+        drawFullScreen(0)
+        startSelection(25f, 205f)
+        motion(MotionEvent.ACTION_UP, 25f, 205f).useEvent { terminal.dispatchTouchEvent(it) }
+        swipe(200f, 260f)
+        append("\u001b[12;1H\u001b[2Kline-10 selected content")
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(controller.javaClass.getMethod("isActive").invoke(controller) as Boolean)
+    }
+
+    @Test
+    fun fullScreenHandleDragFreezesTheLocatedSelectionAgainAndDisposalRemovesTracking() {
+        selectInFullScreen()
+        swipe(200f, 260f)
+        drawFullScreen(-3)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        val startHandle = controller.javaClass.field("startHandle").get(controller) as View
+        motion(MotionEvent.ACTION_DOWN, 25f, 265f).useEvent { startHandle.dispatchTouchEvent(it) }
+        assertTrue(emulator.javaClass.field("isPaused").getBoolean(emulator))
+        assertEquals(13, selectors()[0])
+        motion(MotionEvent.ACTION_UP, 25f, 265f).useEvent { startHandle.dispatchTouchEvent(it) }
+        assertEquals(null, TerminalSelectionMagnifier::class.java.field("programSelection").get(magnifier))
+
+        swipe(200f, 260f)
+        assertFalse(emulator.javaClass.field("isPaused").getBoolean(emulator))
+        magnifier!!.dispose()
+        magnifier = null
+        drawFullScreen(100)
+        terminal.viewTreeObserver.dispatchOnPreDraw()
+        assertSame(originalListener, recognizer.javaClass.field("listener").get(recognizer))
+    }
+
+    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun rowFrameHasOpaqueBackgroundAtEveryEdgeAndNeverIncludesAdjacentWhiteRows() {
         val paint = Paint()
@@ -293,7 +413,7 @@ class TerminalSelectionMagnifierTest {
         for (width in listOf(97, 98)) {
             for (height in listOf(39, 40)) {
                 val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.25f, Color.BLACK, sourceRow)
+                drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.15f, Color.BLACK, sourceRow)
                 for (x in 0 until width) {
                     assertEquals(Color.BLACK, frame.getPixel(x, 0))
                     assertEquals(Color.BLACK, frame.getPixel(x, height - 1))
@@ -331,7 +451,7 @@ class TerminalSelectionMagnifierTest {
         val sourceRow = Bitmap.createBitmap(48, 20, Bitmap.Config.ARGB_8888)
         for (newColor in listOf(Color.RED, Color.GREEN)) {
             color = newColor
-            drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.25f, Color.BLACK, sourceRow)
+            drawTerminalSelectionFrame(source, frame, 24f, 72f, 30, 20, 1.15f, Color.BLACK, sourceRow)
             assertEquals(1f, transform[Matrix.MSCALE_X], 0f)
             assertEquals(1f, transform[Matrix.MSCALE_Y], 0f)
             assertEquals(newColor, frame.getPixel(frame.width / 2, frame.height / 2))
@@ -339,6 +459,44 @@ class TerminalSelectionMagnifierTest {
         }
         sourceRow.recycle()
         frame.recycle()
+    }
+
+    private fun selectInFullScreen(mouse: Boolean = true, lift: Boolean = true) {
+        session.isRunning.value = true // 只观察写入队列，不启动真实进程。
+        append("\u001b[?1049h" + if (mouse) "\u001b[?1000h\u001b[?1006h" else "")
+        drawFullScreen(0)
+        startSelection(25f, 205f)
+        if (lift) motion(MotionEvent.ACTION_UP, 25f, 205f).useEvent { terminal.dispatchTouchEvent(it) }
+    }
+
+    private fun drawFullScreen(offset: Int) {
+        val rows = emulator.javaClass.getField("rows").getInt(emulator)
+        append("\u001b[2J" + (0 until rows).joinToString("") { row ->
+            "\u001b[${row + 1};1Hline-${row + offset} selected content"
+        })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun readProgramInput(): String {
+        val channel = TerminalSession::class.java.field("terminalWriteChannel").get(session) as Channel<ByteArray>
+        return buildString {
+            while (true) append(String(channel.tryReceive().getOrNull() ?: break, Charsets.UTF_8))
+        }
+    }
+
+    private fun selectedText() = controller.javaClass.getMethod("getSelectedText").invoke(controller) as String
+
+    private fun swipe(fromY: Float, toY: Float) {
+        val downTime = SystemClock.uptimeMillis()
+        for ((action, y, elapsed) in listOf(
+            Triple(MotionEvent.ACTION_DOWN, fromY, 0L),
+            Triple(MotionEvent.ACTION_MOVE, toY, 100L),
+            Triple(MotionEvent.ACTION_UP, toY, 200L)
+        )) {
+            MotionEvent.obtain(downTime, downTime + elapsed, action, 200f, y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }.useEvent { terminal.dispatchTouchEvent(it) }
+        }
     }
 
     private fun startSelection(x: Float, y: Float) {
